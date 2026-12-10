@@ -1507,3 +1507,57 @@ def economat_stock_list():
                                selected_cat=None,
                                categories=categories_summary,
                                search=search)
+
+@admin.route('/economat/stock/export')
+@admin_required
+def economat_stock_export():
+    from models.economat import EconomatStock
+
+    selected_cat = request.args.get('cat', '').strip()
+    search = request.args.get('q', '').strip()
+
+    query = EconomatStock.query.join(Article, EconomatStock.article_id == Article.id)
+
+    if selected_cat:
+        query = query.filter(Article.categorie == selected_cat)
+
+    if search:
+        query = query.filter(
+            db.or_(
+                Article.designation.ilike(f'%{search}%'),
+                Article.code_article.ilike(f'%{search}%'),
+                Article.barcode.ilike(f'%{search}%'),
+                Article.categorie.ilike(f'%{search}%')
+            )
+        )
+
+    stocks = query.order_by(Article.categorie.asc(), Article.designation.asc()).all()
+
+    output = io.StringIO()
+    writer = csv.writer(output, delimiter=';', lineterminator='\n')
+    writer.writerow(['Catégorie', 'Code Article', 'Désignation', 'Code Barre', 'Unité', 'Stock Actuel', 'Dernière MAJ'])
+
+    for s in stocks:
+        art = s.article
+        cat_name = art.categorie if art and art.categorie else 'Non classé'
+        code = art.code_article if art and art.code_article else ''
+        designation = art.designation if art and art.designation else ''
+        barcode = art.barcode if art and art.barcode else ''
+        unite = art.unite if art and art.unite else 'piece'
+        qty = s.quantity if s.quantity is not None else 0
+        qty_str = str(int(qty)) if qty == int(qty) else str(qty)
+        updated = s.updated_at.strftime('%d/%m/%Y %H:%M') if s.updated_at else ''
+
+        writer.writerow([cat_name, code, designation, barcode, unite, qty_str, updated])
+
+    today = date.today().strftime('%Y%m%d')
+    clean_cat = "".join([c if c.isalnum() else "_" for c in selected_cat])
+    cat_suffix = f"_{clean_cat}" if clean_cat else "_global"
+    filename = f"stock_economat{cat_suffix}_{today}.csv"
+
+    # utf-8-sig encodes with BOM so French Excel displays accents and columns perfectly
+    csv_bytes = output.getvalue().encode('utf-8-sig')
+    response = make_response(csv_bytes)
+    response.headers['Content-Type'] = 'text/csv; charset=utf-8'
+    response.headers['Content-Disposition'] = f'attachment; filename={filename}'
+    return response

@@ -165,6 +165,29 @@
     border-color: rgba(16, 185, 129, 0.2);
     color: #059669;
   }
+
+  .btn-export-csv {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 14px;
+    background: #FFFFFF;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    text-decoration: none;
+    transition: all 0.15s ease;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.02);
+  }
+  .btn-export-csv:hover {
+    background: #059669;
+    border-color: #059669;
+    color: #FFFFFF;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(5, 150, 105, 0.2);
+  }
 </style>
 
 <div class="app-shell">
@@ -199,8 +222,18 @@
       </div>
     </form>
 
-    <div class="list-header" style="margin-top: 20px;">
+    <div class="list-header" style="margin-top: 20px; display: flex; justify-content: space-between; align-items: center;">
       <span class="list-count" style="text-transform: uppercase; font-size: 11px; letter-spacing: 0.05em; font-weight: 700;">{{ categories|length }} catégorie(s) enregistrée(s)</span>
+      {% if categories %}
+      <a href="/admin/economat/stock/export{% if search %}?q={{ search }}{% endif %}" class="btn-export-csv" title="Exporter le stock complet en Excel/CSV">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <span>Exporter Excel</span>
+      </a>
+      {% endif %}
     </div>
 
     {% if categories %}
@@ -262,8 +295,18 @@
       </div>
     </form>
 
-    <div class="list-header" style="margin-top: 20px;">
+    <div class="list-header" style="margin-top: 20px; display: flex; justify-content: space-between; align-items: center;">
       <span class="list-count" style="text-transform: uppercase; font-size: 11px; letter-spacing: 0.05em; font-weight: 700;">{{ pagination.total }} article(s) trouvé(s)</span>
+      {% if stocks %}
+      <a href="/admin/economat/stock/export?cat={{ selected_cat }}{% if search %}&q={{ search }}{% endif %}" class="btn-export-csv" title="Exporter cette catégorie en Excel/CSV">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <span>Exporter {{ selected_cat }}</span>
+      </a>
+      {% endif %}
     </div>
 
     {% if stocks %}
