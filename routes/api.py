@@ -63,14 +63,20 @@ def get_articles():
 
 @api.route('/lookup', methods=['GET'])
 def lookup():
-    """Lookup article by barcode - searches primary and extra barcodes"""
+    """Lookup article by barcode - returns article, stock systeme, prix, economat and scan status in ONE fast trip"""
+    from models.stock_level import StockLevel
+    from models.economat import EconomatStock
+    from models.inventaire import InventaireLigne
+
     barcode = request.args.get('barcode', '').strip()
 
     if not barcode:
         return jsonify({'found': False, 'message': 'Code-barres vide'})
 
+    # 1. Search primary barcode
     article = Article.query.filter_by(barcode=barcode, is_active=True).first()
 
+    # 2. Search extra barcodes
     if not article:
         extra = ArticleBarcode.query.filter_by(barcode=barcode).first()
         if extra:
@@ -78,8 +84,34 @@ def lookup():
             if article and not article.is_active:
                 article = None
 
+    # 3. Fallback: search by code_article directly
+    if not article:
+        article = Article.query.filter_by(code_article=barcode, is_active=True).first()
+
     if not article:
         return jsonify({'found': False, 'message': 'Article non trouve'})
+
+    # Fetch System Stock & Price (Warehouse 20)
+    sl = StockLevel.query.filter_by(article_code=article.code_article, warehouse_code='20').first()
+    stock_systeme = sl.quantity if sl and sl.quantity is not None else 0
+    prix_vente = sl.price if sl and sl.price is not None else None
+
+    # Fetch Economat Stock
+    es = EconomatStock.query.filter_by(article_id=article.id).first()
+    stock_economat = es.quantity if es and es.quantity is not None else 0
+
+    # Check if already scanned in current inventaire session
+    already_scanned = {'exists': False, 'qte_physique': 0}
+    inv_id = session.get('inventaire_id')
+    if inv_id:
+        ligne = InventaireLigne.query.filter_by(inventaire_id=inv_id, article_id=article.id).first()
+        if ligne:
+            already_scanned = {
+                'exists': True,
+                'qte_physique': ligne.qte_physique,
+                'qte_systeme': ligne.qte_systeme,
+                'ecart': ligne.ecart
+            }
 
     return jsonify({
         'found': True,
@@ -87,8 +119,12 @@ def lookup():
             'id': article.id,
             'code_article': article.code_article,
             'designation': article.designation,
-            'unite': article.unite,
-            'barcode': barcode
+            'unite': article.unite or 'piece',
+            'barcode': barcode,
+            'stock_systeme': stock_systeme,
+            'prix_vente': prix_vente,
+            'stock_economat': stock_economat,
+            'already_scanned': already_scanned
         }
     })
 

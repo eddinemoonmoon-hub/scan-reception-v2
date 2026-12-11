@@ -63,21 +63,29 @@
       <div class="qty-article-info">
         <div class="qty-code" id="qty-code"></div>
         <div class="qty-name" id="qty-name"></div>
-        <div id="qty-existing-warn" class="alert-warning hidden" style="margin-top:10px;padding:10px 12px;font-size:13px;">
+        <div id="qty-existing-warn" class="alert-warning hidden" style="margin-top:10px;padding:8px 12px;font-size:13px;">
           <strong>Déjà scanné</strong> - Qte actuelle: <span id="qty-existing-value">0</span>
         </div>
-        <div style="display:flex;gap:10px;margin-top:10px;">
-          <div style="flex:1;padding:12px 14px;background:#FFF4EC;border-radius:10px;border:1px solid rgba(255,107,0,0.2);">
-            <div style="font-size:12px;color:#8B8B8B;font-weight:500;">Stock système</div>
-            <div id="qty-systeme" style="font-size:22px;font-weight:700;color:#FF6B00;letter-spacing:-0.02em;">-</div>
+
+        <!-- 3-COLUMNS METRICS: Stock Système, Stock Économat, Prix Vente -->
+        <div style="display:flex;gap:8px;margin-top:10px;">
+          <div style="flex:1;padding:10px 6px;background:#FFF4EC;border-radius:10px;border:1px solid rgba(255,107,0,0.2);text-align:center;">
+            <div style="font-size:11px;color:#8B8B8B;font-weight:600;text-transform:uppercase;">Stock Système</div>
+            <div id="qty-systeme" style="font-size:18px;font-weight:800;color:#FF6B00;letter-spacing:-0.02em;margin-top:2px;">-</div>
           </div>
-          <div style="flex:1;padding:12px 14px;background:#E7F8F1;border-radius:10px;border:1px solid rgba(16,185,129,0.2);">
-            <div style="font-size:12px;color:#8B8B8B;font-weight:500;">Prix vente</div>
-            <div id="qty-prix" style="font-size:22px;font-weight:700;color:#10B981;letter-spacing:-0.02em;">-</div>
+          <div style="flex:1;padding:10px 6px;background:#F3E8FF;border-radius:10px;border:1px solid rgba(147,51,234,0.2);text-align:center;">
+            <div style="font-size:11px;color:#7E22CE;font-weight:600;text-transform:uppercase;">Stock Économat</div>
+            <div id="qty-economat" style="font-size:18px;font-weight:800;color:#9333EA;letter-spacing:-0.02em;margin-top:2px;">-</div>
+          </div>
+          <div style="flex:1;padding:10px 6px;background:#E7F8F1;border-radius:10px;border:1px solid rgba(16,185,129,0.2);text-align:center;">
+            <div style="font-size:11px;color:#8B8B8B;font-weight:600;text-transform:uppercase;">Prix Vente</div>
+            <div id="qty-prix" style="font-size:18px;font-weight:800;color:#10B981;letter-spacing:-0.02em;margin-top:2px;">-</div>
           </div>
         </div>
-        <div id="qty-ecart-preview" class="hidden" style="margin-top:8px;padding:10px 14px;border-radius:10px;font-size:14px;font-weight:600;text-align:center;"></div>
+
+        <div id="qty-ecart-preview" class="hidden" style="margin-top:8px;padding:8px 12px;border-radius:10px;font-size:13px;font-weight:600;text-align:center;"></div>
       </div>
+
       <div class="qty-input-wrap">
         <button class="qty-btn" onclick="changeQty(-1)">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
@@ -91,6 +99,7 @@
           </svg>
         </button>
       </div>
+
       <div class="qty-actions">
         <button class="btn-secondary" onclick="cancelScan()">Annuler</button>
         <button id="confirm-add-btn" class="btn-primary" onclick="confirmAdd()">
