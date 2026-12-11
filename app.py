@@ -1,11 +1,20 @@
-﻿from flask import Flask, send_from_directory
+﻿from flask import Flask, send_from_directory, request
 from config import Config
 from extensions import db, login_manager
 import os
 
+
 def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
+
+    # Database connection pool optimizations (instant query reuse, no reconnection lags)
+    app.config.setdefault('SQLALCHEMY_ENGINE_OPTIONS', {
+        'pool_size': 10,
+        'pool_recycle': 300,
+        'pool_pre_ping': True,
+        'max_overflow': 15
+    })
 
     db.init_app(app)
     login_manager.init_app(app)
@@ -37,8 +46,11 @@ def create_app():
         return send_from_directory('static/icons', 'icon-192.png')
 
     @app.after_request
-    def set_security_headers(response):
+    def set_headers(response):
         response.headers['Permissions-Policy'] = 'camera=*, microphone=*'
+        # Cache static assets on PDA browser (CSS, JS, fonts, images) for instant page loads
+        if request.path.startswith('/static/'):
+            response.headers['Cache-Control'] = 'public, max-age=2592000'
         return response
 
     @app.errorhandler(404)
@@ -81,6 +93,7 @@ def seed_admin():
 
 
 app = create_app()
+
 
 if __name__ == '__main__':
     host = os.environ.get('FLASK_RUN_HOST', '0.0.0.0')
