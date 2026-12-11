@@ -107,6 +107,18 @@ function storeArticles(articles) {
         var key = (a.barcode ? String(a.barcode) : ('code_' + String(a.code_article))) + '_' + a.id;
         a.cache_key = key;
         store.put(a);
+
+        // Also index secondary barcodes for fast local lookup
+        if (Array.isArray(a.barcodes)) {
+          a.barcodes.forEach(function(extraBc) {
+            if (extraBc && String(extraBc) !== String(a.barcode)) {
+              var extraA = Object.assign({}, a);
+              extraA.barcode = String(extraBc);
+              extraA.cache_key = String(extraBc) + '_' + a.id;
+              store.put(extraA);
+            }
+          });
+        }
       });
 
       tx.oncomplete = function() { resolve(); };
@@ -175,8 +187,8 @@ function getArticleCacheCount() {
 // PENDING SCAN QUEUE
 // ─────────────────────────────────────────
 
-function queueScan(article_id, qte, article) {
-  var recId = localStorage.getItem('pmd_reception_id');
+function queueScan(article_id, qte, article, reception_id) {
+  var recId = reception_id || localStorage.getItem('pmd_reception_id');
   return openDB().then(function(database) {
     return new Promise(function(resolve, reject) {
       var tx = database.transaction('pending_scans', 'readwrite');
@@ -198,8 +210,9 @@ function queueScan(article_id, qte, article) {
   });
 }
 
-function queueFinish() {
-  var recId = localStorage.getItem('pmd_reception_id');
+
+function queueFinish(reception_id) {
+  var recId = reception_id || localStorage.getItem('pmd_reception_id');
   return openDB().then(function(database) {
     return new Promise(function(resolve, reject) {
       var tx = database.transaction('pending_scans', 'readwrite');
@@ -215,6 +228,51 @@ function queueFinish() {
     });
   });
 }
+
+
+function queueInventaireScan(article_id, qte, article, inventaire_id, emplacement) {
+  var invId = inventaire_id || localStorage.getItem('pmd_inventaire_id');
+  return openDB().then(function(database) {
+    return new Promise(function(resolve, reject) {
+      var tx = database.transaction('pending_scans', 'readwrite');
+      var store = tx.objectStore('pending_scans');
+      var scan = {
+        type: 'inv_scan',
+        article_id: article_id,
+        qte: qte,
+        inventaire_id: invId ? parseInt(invId) : null,
+        emplacement: emplacement || '',
+        article_designation: article ? article.designation : '',
+        article_code: article ? article.code_article : '',
+        article_unite: article ? article.unite : 'piece',
+        timestamp: Date.now()
+      };
+      var request = store.add(scan);
+      request.onsuccess = function() { resolve(); };
+      request.onerror = function(e) { reject(e.target.error); };
+    });
+  });
+}
+
+
+function queueInventaireFinish(inventaire_id) {
+  var invId = inventaire_id || localStorage.getItem('pmd_inventaire_id');
+  return openDB().then(function(database) {
+    return new Promise(function(resolve, reject) {
+      var tx = database.transaction('pending_scans', 'readwrite');
+      var store = tx.objectStore('pending_scans');
+      var item = {
+        type: 'inv_finish',
+        inventaire_id: invId ? parseInt(invId) : null,
+        timestamp: Date.now()
+      };
+      var request = store.add(item);
+      request.onsuccess = function() { resolve(); };
+      request.onerror = function(e) { reject(e.target.error); };
+    });
+  });
+}
+
 
 function getPendingScans() {
   return openDB().then(function(database) {
@@ -254,6 +312,7 @@ function getPendingCount() {
 
 var isDraining = false;
 
+
 function drainQueue() {
   if (isDraining) return Promise.resolve();
   
@@ -266,7 +325,8 @@ function drainQueue() {
     var chain = Promise.resolve();
     var synced = 0;
     var failed = 0;
-    var finished = false;
+    var finishedReception = false;
+    var finishedInventaire = false;
 
     items.forEach(function(item) {
       chain = chain.then(function() {
@@ -281,7 +341,7 @@ function drainQueue() {
             .then(function(r) { return r.json(); })
             .then(function(data) {
               if (data.success) {
-                finished = true;
+                finishedReception = true;
                 localStorage.removeItem('pmd_reception_ref');
                 localStorage.removeItem('pmd_reception_id');
                 localStorage.removeItem('pmd_pending_finish');
@@ -295,7 +355,63 @@ function drainQueue() {
             });
         }
 
-        // Handle scan item
+        // Handle finish inventaire item
+        if (item.type === 'inv_finish') {
+          return fetch('/api/finish-inventaire', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ inventaire_id: item.inventaire_id })
+          })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+              if (data.success) {
+                finishedInventaire = true;
+                localStorage.removeItem('pmd_inventaire_ref');
+                localStorage.removeItem('pmd_inventaire_id');
+                localStorage.removeItem('pmd_inv_pending_finish');
+                return removePendingScan(item.id);
+              } else {
+                failed++;
+              }
+            })
+            .catch(function() {
+              failed++;
+            });
+        }
+
+        // Handle inventaire scan item
+        if (item.type === 'inv_scan') {
+          return fetch('/api/add-inventaire-ligne', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              article_id: item.article_id,
+              qte: item.qte,
+              inventaire_id: item.inventaire_id,
+              emplacement: item.emplacement || ''
+            })
+          })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+              if (data.success) {
+                synced++;
+                return removePendingScan(item.id).then(function() {
+                  var badge = document.getElementById('badge-count');
+                  if (badge && data.total_lignes !== undefined && data.total_lignes > 0) {
+                    badge.textContent = data.total_lignes;
+                    badge.classList.remove('hidden');
+                  }
+                });
+              } else {
+                failed++;
+              }
+            })
+            .catch(function() {
+              failed++;
+            });
+        }
+
+        // Handle reception scan item
         return fetch('/api/add-ligne', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -305,45 +421,56 @@ function drainQueue() {
             reception_id: item.reception_id
           })
         })
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-          if (data.success) {
-            synced++;
-            return removePendingScan(item.id).then(function() {
-              var badge = document.getElementById('badge-count');
-              if (badge && data.total_lignes > 0) {
-                badge.textContent = data.total_lignes;
-                badge.classList.remove('hidden');
-              }
-            });
-          } else {
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            if (data.success) {
+              synced++;
+              return removePendingScan(item.id).then(function() {
+                var badge = document.getElementById('badge-count');
+                if (badge && data.total_lignes > 0) {
+                  badge.textContent = data.total_lignes;
+                  badge.classList.remove('hidden');
+                }
+              });
+            } else {
+              failed++;
+            }
+          })
+          .catch(function() {
             failed++;
-          }
-        })
-        .catch(function() {
-          failed++;
-        });
+          });
 
       });
     });
 
     return chain.then(function() {
       isDraining = false;
-      if (synced > 0) {
+      if (synced > 0 && typeof showToast === 'function') {
         showToast(synced + ' scan(s) synchronise(s)', 'success');
       }
-      if (failed > 0) {
+      if (failed > 0 && typeof showToast === 'function') {
         showToast(failed + ' element(s) en attente', 'warning');
       }
-      if (finished) {
-        showToast('Reception terminee et synchronisee', 'success');
+      if (finishedReception) {
+        if (typeof showToast === 'function') showToast('Reception terminee et synchronisee', 'success');
         setTimeout(function() { window.location.href = '/'; }, 1200);
+      }
+      if (finishedInventaire) {
+        if (typeof showToast === 'function') showToast('Inventaire termine et synchronise', 'success');
+        setTimeout(function() { window.location.href = '/verify'; }, 1200);
       }
     }).catch(function() {
       isDraining = false;
     });
   });
 }
+
+// Auto-drain and sync whenever device comes back online
+window.addEventListener('online', function() {
+  console.log('[Queue] Network online - syncing articles and draining queue...');
+  syncArticles();
+  drainQueue();
+});
 
 // ─────────────────────────────────────────
 // META STORE HELPERS

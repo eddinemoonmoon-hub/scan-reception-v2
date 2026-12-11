@@ -9,25 +9,43 @@ var scanTimer = null;
 window.addEventListener("DOMContentLoaded", function() {
   loadSessionInfo();
   setupScanner();
+  if (typeof syncArticles === 'function') {
+    syncArticles();
+  }
+  if (typeof drainQueue === 'function') {
+    drainQueue();
+  }
 });
+
 
 function loadSessionInfo() {
   fetch("/api/current-inventaire")
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (!data.active) {
-        window.location.href = "/verify";
-        return;
-      }
-      document.getElementById("header-ref").textContent = data.reference;
-      var badge = document.getElementById("badge-count");
-      if (data.total_lignes > 0) {
-        badge.textContent = data.total_lignes;
-        badge.classList.remove("hidden");
+        var localId = localStorage.getItem("pmd_inventaire_id");
+        if (!localId && !navigator.onLine) {
+          window.location.href = "/verify";
+          return;
+        }
+      } else {
+        localStorage.setItem("pmd_inventaire_id", data.id);
+        localStorage.setItem("pmd_inventaire_ref", data.reference);
+        document.getElementById("header-ref").textContent = data.reference;
+        var badge = document.getElementById("badge-count");
+        if (data.total_lignes > 0) {
+          badge.textContent = data.total_lignes;
+          badge.classList.remove("hidden");
+        }
       }
     })
     .catch(function() {
-      showToast("Erreur réseau - reconnectez-vous", "error");
+      var localRef = localStorage.getItem("pmd_inventaire_ref");
+      if (localRef) {
+        document.getElementById("header-ref").textContent = localRef + " (Hors-ligne)";
+      } else {
+        document.getElementById("header-ref").textContent = "Mode Hors-ligne";
+      }
     });
 }
 
@@ -109,7 +127,24 @@ function processBarcode(barcode) {
   isPaused = true;
   scanCooldown = true;
 
-  // Single fast request containing article + stock systeme + stock economat + prix + scan status
+  // 1. Try Instant Local IndexedDB lookup (0 ms offline)
+  if (typeof localLookup === 'function') {
+    localLookup(barcode).then(function(result) {
+      if (result && result.found && result.article) {
+        showQtyPanel(result.article);
+        return;
+      }
+      fallbackNetworkLookup(barcode);
+    }).catch(function() {
+      fallbackNetworkLookup(barcode);
+    });
+  } else {
+    fallbackNetworkLookup(barcode);
+  }
+}
+
+
+function fallbackNetworkLookup(barcode) {
   fetch("/api/lookup?barcode=" + encodeURIComponent(barcode))
     .then(function(r) { return r.json(); })
     .then(function(data) {
@@ -120,8 +155,7 @@ function processBarcode(barcode) {
       }
     })
     .catch(function() {
-      showToast("Erreur réseau", "error");
-      resumeScanning();
+      showNotFound(barcode);
     });
 }
 
@@ -260,11 +294,40 @@ function confirmAdd() {
   var confirmBtn = document.getElementById("confirm-add-btn");
   if (confirmBtn) confirmBtn.disabled = true;
   var article = currentArticle;
+  var invId = localStorage.getItem("pmd_inventaire_id");
 
+  if (!navigator.onLine) {
+    // Offline mode: queue locally
+    if (typeof queueInventaireScan === 'function') {
+      queueInventaireScan(article.id, qte, article, invId ? parseInt(invId) : null, "")
+        .then(function() {
+          showToast(article.designation + " (Enregistré hors-ligne)", "warning");
+          if (confirmBtn) confirmBtn.disabled = false;
+          hideQtyPanel();
+          resumeScanning();
+        })
+        .catch(function() {
+          showToast("Erreur stockage local", "error");
+          if (confirmBtn) confirmBtn.disabled = false;
+          resumeScanning();
+        });
+    } else {
+      showToast("Module hors-ligne indisponible", "error");
+      if (confirmBtn) confirmBtn.disabled = false;
+      resumeScanning();
+    }
+    return;
+  }
+
+  // Online mode: direct server POST with fallback
   fetch("/api/add-inventaire-ligne", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ article_id: article.id, qte_physique: qte })
+    body: JSON.stringify({
+      article_id: article.id,
+      qte_physique: qte,
+      inventaire_id: invId ? parseInt(invId) : null
+    })
   })
   .then(function(r) { return r.json(); })
   .then(function(data) {
@@ -279,8 +342,10 @@ function confirmAdd() {
       showToast(msg, type);
 
       var badge = document.getElementById("badge-count");
-      badge.textContent = data.total_lignes;
-      badge.classList.remove("hidden");
+      if (badge && data.total_lignes !== undefined) {
+        badge.textContent = data.total_lignes;
+        badge.classList.remove("hidden");
+      }
 
       hideQtyPanel();
       resumeScanning();
@@ -291,22 +356,34 @@ function confirmAdd() {
     if (confirmBtn) confirmBtn.disabled = false;
   })
   .catch(function() {
-    showToast("Erreur réseau", "error");
+    // Network failed mid-request: save to offline queue
+    if (typeof queueInventaireScan === 'function') {
+      queueInventaireScan(article.id, qte, article, invId ? parseInt(invId) : null, "")
+        .then(function() {
+          showToast(article.designation + " (Enregistré hors-ligne)", "warning");
+        });
+    } else {
+      showToast("Erreur réseau", "error");
+    }
     if (confirmBtn) confirmBtn.disabled = false;
+    hideQtyPanel();
     resumeScanning();
   });
 }
+
 
 function cancelScan() {
   hideQtyPanel();
   resumeScanning();
 }
 
+
 function resumeScanning() {
   isPaused = false;
   scanCooldown = false;
   document.getElementById("manual-input").focus();
 }
+
 
 function manualSearch() {
   var input = document.getElementById("manual-search-input");
@@ -316,13 +393,44 @@ function manualSearch() {
   processBarcode(barcode);
 }
 
+
 function finishInventaire() {
-  fetch("/api/finish-inventaire", { method: "POST" })
+  var invId = localStorage.getItem("pmd_inventaire_id");
+
+  if (!navigator.onLine) {
+    if (typeof queueInventaireFinish === 'function') {
+      queueInventaireFinish(invId ? parseInt(invId) : null).then(function() {
+        showToast("Inventaire terminé (synchronisation en attente)", "warning");
+        setTimeout(function() { window.location.href = "/verify"; }, 1200);
+      });
+    } else {
+      window.location.href = "/verify";
+    }
+    return;
+  }
+
+  fetch("/api/finish-inventaire", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ inventaire_id: invId ? parseInt(invId) : null })
+  })
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (data.success) {
+        localStorage.removeItem("pmd_inventaire_ref");
+        localStorage.removeItem("pmd_inventaire_id");
         showToast("Inventaire sauvegardé", "success");
         setTimeout(function() { window.location.href = "/verify"; }, 1000);
+      } else {
+        showToast(data.message || "Erreur de clôture", "error");
+      }
+    })
+    .catch(function() {
+      if (typeof queueInventaireFinish === 'function') {
+        queueInventaireFinish(invId ? parseInt(invId) : null).then(function() {
+          showToast("Inventaire terminé (synchronisation en attente)", "warning");
+          setTimeout(function() { window.location.href = "/verify"; }, 1200);
+        });
       }
     });
 }

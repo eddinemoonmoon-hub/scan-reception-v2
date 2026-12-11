@@ -11,9 +11,16 @@ api = Blueprint('api', __name__, url_prefix='/api')
 
 @api.route('/articles', methods=['GET'])
 def get_articles():
-    """Return all active articles for local cache on PDA - FAST version"""
+    """Return all active articles with stocks and prices for local cache on PDA - FAST version"""
+    from models.stock_level import StockLevel
+    from models.economat import EconomatStock
+
     articles = Article.query.filter_by(is_active=True).all()
     all_extras = ArticleBarcode.query.all()
+
+    # Pre-fetch StockLevel (warehouse 20) and EconomatStock in 2 bulk queries
+    stocks_wh20 = {sl.article_code: sl for sl in StockLevel.query.filter_by(warehouse_code='20').all()}
+    economat_stocks = {es.article_id: es.quantity for es in EconomatStock.query.all()}
 
     extras_by_article = {}
     for eb in all_extras:
@@ -23,6 +30,11 @@ def get_articles():
 
     result = []
     for a in articles:
+        sl = stocks_wh20.get(a.code_article)
+        sys_qty = sl.quantity if sl and sl.quantity is not None else 0
+        p_vente = sl.price if sl and sl.price is not None else None
+        eco_qty = economat_stocks.get(a.id, 0)
+
         all_barcodes = []
         if a.barcode:
             all_barcodes.append(a.barcode)
@@ -30,23 +42,25 @@ def get_articles():
             if extra_bc not in all_barcodes:
                 all_barcodes.append(extra_bc)
 
+        base_data = {
+            'id': a.id,
+            'code_article': a.code_article,
+            'designation': a.designation,
+            'unite': a.unite or 'piece',
+            'stock_systeme': sys_qty,
+            'prix_vente': p_vente,
+            'stock_economat': eco_qty
+        }
+
         if all_barcodes:
             for barcode in all_barcodes:
-                result.append({
-                    'id': a.id,
-                    'code_article': a.code_article,
-                    'designation': a.designation,
-                    'barcode': barcode,
-                    'unite': a.unite
-                })
+                item = base_data.copy()
+                item['barcode'] = barcode
+                result.append(item)
         else:
-            result.append({
-                'id': a.id,
-                'code_article': a.code_article,
-                'designation': a.designation,
-                'barcode': None,
-                'unite': a.unite
-            })
+            item = base_data.copy()
+            item['barcode'] = None
+            result.append(item)
 
     return jsonify({
         'success': True,
@@ -475,7 +489,7 @@ def current_inventaire():
 
 @api.route('/add-inventaire-ligne', methods=['POST'])
 def add_inventaire_ligne():
-    """Add or REPLACE a comparison line in current inventaire"""
+    """Add or REPLACE a comparison line in current inventaire - with offline fallback support"""
     from models.inventaire import Inventaire, InventaireLigne
     from models.stock_level import StockLevel
 
@@ -486,7 +500,8 @@ def add_inventaire_ligne():
     except (TypeError, ValueError):
         return jsonify({'success': False, 'message': 'Quantite invalide'})
 
-    inv_id = session.get('inventaire_id')
+    # Check session first, fallback to inventaire_id in payload (for offline queue sync)
+    inv_id = session.get('inventaire_id') or data.get('inventaire_id')
 
     if not inv_id:
         return jsonify({'success': False, 'message': 'Aucun inventaire actif'})
@@ -494,6 +509,10 @@ def add_inventaire_ligne():
     inv = db.session.get(Inventaire, inv_id)
     if not inv:
         return jsonify({'success': False, 'message': 'Inventaire introuvable'})
+
+    # Keep session synced
+    session['inventaire_id'] = inv.id
+    session['inventaire_ref'] = inv.reference
 
     article = db.session.get(Article, article_id)
     if not article:
@@ -570,10 +589,11 @@ def check_inventaire_ligne():
 
 @api.route('/finish-inventaire', methods=['POST'])
 def finish_inventaire():
-    """Finish current inventaire session"""
+    """Finish current inventaire session - with offline fallback support"""
     from models.inventaire import Inventaire
 
-    inv_id = session.get('inventaire_id')
+    data = request.get_json(silent=True) or {}
+    inv_id = session.get('inventaire_id') or data.get('inventaire_id')
     if not inv_id:
         return jsonify({'success': False, 'message': 'Aucun inventaire actif'})
 
