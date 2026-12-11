@@ -1,5 +1,4 @@
-﻿// PMD Reception — Scanner JS
-// Honeywell EDA51 PDA - With Offline Support
+﻿// PMD Reception — Scanner JS (Honeywell EDA51/EDA52 with Offline Support)
 
 var currentArticle = null;
 var isPaused = false;
@@ -20,7 +19,7 @@ window.addEventListener("DOMContentLoaded", function() {
 });
 
 // ─────────────────────────────────────────
-// OFFLINE DETECTION
+// OFFLINE DETECTION & AUTO DRAIN
 // ─────────────────────────────────────────
 
 function setupOfflineDetection() {
@@ -40,12 +39,24 @@ function setupOfflineDetection() {
     showToast('Hors ligne - scans sauvegardes localement', 'warning');
   });
 
+  // Check pending queue on load
   getPendingCount().then(function(count) {
     if (count > 0 && navigator.onLine) {
       showToast(count + ' scan(s) en attente de sync', 'warning');
       drainQueue();
     }
   });
+
+  // Background heartbeat every 15s to auto-drain when Wi-Fi quietly reconnects
+  setInterval(function() {
+    if (navigator.onLine) {
+      getPendingCount().then(function(count) {
+        if (count > 0) {
+          drainQueue();
+        }
+      });
+    }
+  }, 15000);
 }
 
 function updateOfflineBanner(offline) {
@@ -68,7 +79,8 @@ function loadSessionInfo() {
     .then(function(data) {
       if (!data.active) {
         var ref = localStorage.getItem('pmd_reception_ref');
-        if (ref && !navigator.onLine) {
+        // Do not kick out if offline or network failed
+        if (ref) {
           document.getElementById("header-ref").textContent = ref;
           return;
         }
@@ -141,7 +153,7 @@ function setupScanner() {
 }
 
 // ─────────────────────────────────────────
-// BARCODE PROCESSING
+// BARCODE PROCESSING (Local First)
 // ─────────────────────────────────────────
 
 function processBarcode(barcode) {
@@ -149,11 +161,13 @@ function processBarcode(barcode) {
   isPaused = true;
   scanCooldown = true;
 
+  // 1. Instant local IndexedDB lookup (0 ms)
   localLookup(barcode)
     .then(function(data) {
       if (data.found) {
         showFound(data.article);
       } else {
+        // 2. If not found locally and online, try server
         if (navigator.onLine) {
           return fetch("/api/lookup?barcode=" + encodeURIComponent(barcode))
             .then(function(r) { return r.json(); })
@@ -163,6 +177,9 @@ function processBarcode(barcode) {
               } else {
                 showNotFound(barcode);
               }
+            })
+            .catch(function() {
+              showNotFound(barcode);
             });
         } else {
           showNotFound(barcode);
@@ -226,17 +243,16 @@ function showQtyPanel(article) {
   var warnBox = document.getElementById("qty-existing-warn");
   var input = document.getElementById("qty-input");
 
-  // Hide warning by default
   warnBox.classList.add("hidden");
   input.value = "";
 
-  // Check if article already scanned in this reception (only if online)
-  if (navigator.onLine) {
-    fetch("/api/check-ligne?article_id=" + article.id)
+  // Check if article already scanned in this reception (online check)
+  var recId = localStorage.getItem('pmd_reception_id');
+  if (navigator.onLine && recId) {
+    fetch("/api/check-ligne?article_id=" + article.id + "&reception_id=" + recId)
       .then(function(r) { return r.json(); })
       .then(function(data) {
         if (data.exists) {
-          // Pre-fill with existing qty and show warning
           input.value = data.qte % 1 === 0 ? data.qte : data.qte.toFixed(2);
           document.getElementById("qty-existing-value").textContent = data.qte + " " + article.unite;
           warnBox.classList.remove("hidden");
@@ -293,7 +309,9 @@ function confirmAdd() {
   var confirmBtn = document.getElementById("confirm-add-btn");
   if (confirmBtn) confirmBtn.disabled = true;
   var article = currentArticle;
+  var recId = localStorage.getItem('pmd_reception_id');
 
+  // Offline branch
   if (!navigator.onLine) {
     queueScan(article.id, qte, article)
       .then(function() {
@@ -309,10 +327,15 @@ function confirmAdd() {
     return;
   }
 
+  // Online branch with catch fallback
   fetch("/api/add-ligne", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ article_id: article.id, qte: qte })
+    body: JSON.stringify({
+      article_id: article.id,
+      qte: qte,
+      reception_id: recId ? parseInt(recId) : null
+    })
   })
   .then(function(r) { return r.json(); })
   .then(function(data) {
@@ -379,10 +402,11 @@ function manualLookup() {
 }
 
 function finishReception() {
+  var recId = localStorage.getItem('pmd_reception_id');
+
   if (!navigator.onLine) {
     queueFinish()
       .then(function() {
-        // Mark as pending finish so home page knows
         localStorage.setItem('pmd_pending_finish', '1');
         showToast('Reception sauvegardee - sync quand connexion retablie', 'warning');
         setTimeout(function() { window.location.href = '/'; }, 1500);
@@ -393,7 +417,11 @@ function finishReception() {
     return;
   }
 
-  fetch("/api/finish-reception", { method: "POST" })
+  fetch("/api/finish-reception", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reception_id: recId ? parseInt(recId) : null })
+  })
   .then(function(r) { return r.json(); })
   .then(function(data) {
     if (data.success) {

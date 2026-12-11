@@ -1,16 +1,28 @@
-﻿// PMD Reception — Service Worker v6
-var CACHE_NAME = 'pmd-reception-v8';
+﻿// PMD Reception — Service Worker v10
+var CACHE_NAME = 'pmd-reception-v10';
 var STATIC_ASSETS = [
   '/static/css/app.css',
   '/static/js/app.js',
   '/static/js/scanner.js',
   '/static/js/queue.js',
+  '/static/js/scanner-inv.js',
+  '/static/js/scanner-eco.js',
   '/static/manifest.json',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png'
 ];
 
-var HTML_PAGES = ['/', '/scan', '/log'];
+var HTML_PAGES = [
+  '/',
+  '/scan',
+  '/log',
+  '/verify',
+  '/verify/scan',
+  '/verify/log',
+  '/economat',
+  '/economat/scan',
+  '/economat/log'
+];
 
 self.addEventListener('install', function(event) {
   event.waitUntil(
@@ -37,12 +49,12 @@ self.addEventListener('activate', function(event) {
 self.addEventListener('fetch', function(event) {
   var url = event.request.url;
 
-  // Never cache API calls
+  // Never cache API calls - return standard offline JSON on failure
   if (url.includes('/api/')) {
     event.respondWith(
       fetch(event.request).catch(function() {
         return new Response(
-          JSON.stringify({ success: false, message: 'Hors ligne', active: false }),
+          JSON.stringify({ success: false, message: 'Hors ligne', active: false, is_offline: true }),
           { headers: { 'Content-Type': 'application/json' } }
         );
       })
@@ -56,7 +68,7 @@ self.addEventListener('fetch', function(event) {
     return;
   }
 
-  // HTML pages - network first, fall back to cached version
+  // HTML navigation pages - Network first, fall back to cached version
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request)
@@ -77,7 +89,7 @@ self.addEventListener('fetch', function(event) {
     return;
   }
 
-  // Stale-while-revalidate for static assets
+  // Stale-while-revalidate for static assets (CSS, JS, Icons)
   event.respondWith(
     caches.open(CACHE_NAME).then(function(cache) {
       return cache.match(event.request).then(function(cached) {

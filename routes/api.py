@@ -128,14 +128,15 @@ def lookup():
         }
     })
 
-
 @api.route('/add-ligne', methods=['POST'])
 def add_ligne():
-    """Add scanned article to current session"""
-    data = request.get_json()
+    """Add scanned article to current session - with offline fallback support"""
+    data = request.get_json() or {}
     article_id  = data.get('article_id')
     qte         = float(data.get('qte', 1))
-    rec_id      = session.get('reception_id')
+    
+    # Check session first, fallback to reception_id in payload (for offline queue sync)
+    rec_id = session.get('reception_id') or data.get('reception_id')
 
     if not rec_id:
         return jsonify({'success': False, 'message': 'Aucune reception active'})
@@ -143,6 +144,10 @@ def add_ligne():
     reception = db.session.get(Reception, rec_id)
     if not reception:
         return jsonify({'success': False, 'message': 'Reception introuvable'})
+
+    # Keep session synced
+    session['reception_id'] = reception.id
+    session['reception_ref'] = reception.reference
 
     existing = ReceptionLigne.query.filter_by(
         reception_id=rec_id,
@@ -180,6 +185,54 @@ def add_ligne():
         'lignes': lignes,
         'was_existing': was_existing,
         'old_qte': old_qte
+    })
+
+
+
+@api.route('/check-ligne', methods=['GET'])
+def check_ligne():
+    """Check if article already exists in current reception"""
+    article_id = request.args.get('article_id', type=int)
+    rec_id = session.get('reception_id') or request.args.get('reception_id', type=int)
+
+    if not rec_id or not article_id:
+        return jsonify({'exists': False})
+
+    ligne = ReceptionLigne.query.filter_by(
+        reception_id=rec_id,
+        article_id=article_id
+    ).first()
+
+    if ligne:
+        return jsonify({
+            'exists': True,
+            'qte': ligne.qte_recue
+        })
+
+    return jsonify({'exists': False})
+
+
+
+@api.route('/finish-reception', methods=['POST'])
+def finish_reception():
+    """Mark reception as finished - with offline fallback support"""
+    data = request.get_json(silent=True) or {}
+    rec_id = session.get('reception_id') or data.get('reception_id')
+    
+    if not rec_id:
+        return jsonify({'success': False, 'message': 'Aucune reception active'})
+
+    reception = db.session.get(Reception, rec_id)
+    if reception:
+        reception.statut = 'terminee'
+        db.session.commit()
+
+    session.pop('reception_id', None)
+    session.pop('reception_ref', None)
+
+    return jsonify({
+        'success': True,
+        'reference': reception.reference if reception else ''
     })
 
 

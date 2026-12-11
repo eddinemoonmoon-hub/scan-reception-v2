@@ -1,8 +1,8 @@
-// PMD Reception — Offline Queue & Article Cache
+// PMD Reception — Offline Queue & Article Cache v2
 // Handles local article storage and pending scan queue
 
 var DB_NAME = 'pmd-reception-db';
-var DB_VERSION = 1;
+var DB_VERSION = 2;
 var db = null;
 
 // Open IndexedDB
@@ -15,11 +15,12 @@ function openDB() {
       var database = e.target.result;
 
       // Store for all articles (local lookup)
-      if (!database.objectStoreNames.contains('articles')) {
-        var articleStore = database.createObjectStore('articles', { keyPath: 'id' });
-        articleStore.createIndex('barcode', 'barcode', { unique: true });
-        articleStore.createIndex('code_article', 'code_article', { unique: true });
+      if (database.objectStoreNames.contains('articles')) {
+        database.deleteObjectStore('articles');
       }
+      var articleStore = database.createObjectStore('articles', { keyPath: 'cache_key' });
+      articleStore.createIndex('barcode', 'barcode', { unique: false });
+      articleStore.createIndex('code_article', 'code_article', { unique: false });
 
       // Store for pending scans (offline queue)
       if (!database.objectStoreNames.contains('pending_scans')) {
@@ -51,8 +52,6 @@ function openDB() {
 // ─────────────────────────────────────────
 
 function syncArticles() {
-  // Always sync when online so article changes appear immediately.
-  // Important: clear local cache first so deleted/inactive articles disappear.
   if (!navigator.onLine) {
     console.log('[Queue] Offline - using existing article cache');
     return Promise.resolve();
@@ -68,8 +67,6 @@ function syncArticles() {
           return;
         }
 
-        // Clear old local article cache first, then store fresh server data.
-        // This removes old inactive/deleted articles such as -2 / -3 duplicates.
         return clearArticlesCache()
           .then(function() {
             return storeArticles(data.articles);
@@ -78,7 +75,7 @@ function syncArticles() {
             return setMetaValue('last_article_sync', Date.now());
           })
           .then(function() {
-            console.log('[Queue] Synced fresh ' + data.count + ' articles to local cache');
+            console.log('[Queue] Synced ' + data.count + ' articles into local cache');
           });
       })
       .catch(function() {
@@ -86,6 +83,7 @@ function syncArticles() {
       });
   });
 }
+
 function clearArticlesCache() {
   return openDB().then(function(database) {
     return new Promise(function(resolve, reject) {
@@ -98,34 +96,65 @@ function clearArticlesCache() {
     });
   });
 }
+
 function storeArticles(articles) {
   return openDB().then(function(database) {
     return new Promise(function(resolve, reject) {
       var tx = database.transaction('articles', 'readwrite');
       var store = tx.objectStore('articles');
-      articles.forEach(function(a) { store.put(a); });
+
+      articles.forEach(function(a) {
+        var key = (a.barcode ? String(a.barcode) : ('code_' + String(a.code_article))) + '_' + a.id;
+        a.cache_key = key;
+        store.put(a);
+      });
+
       tx.oncomplete = function() { resolve(); };
       tx.onerror = function(e) { reject(e.target.error); };
     });
   });
 }
 
-function localLookup(barcode) {
+function localLookup(query) {
+  var clean = (query || '').toString().trim();
+  if (!clean) return Promise.resolve({ found: false });
+
   return openDB().then(function(database) {
-    return new Promise(function(resolve, reject) {
+    return new Promise(function(resolve) {
       var tx = database.transaction('articles', 'readonly');
       var store = tx.objectStore('articles');
-      var index = store.index('barcode');
-      var request = index.get(barcode);
-      request.onsuccess = function(e) {
-        var article = e.target.result;
-        if (article) {
-          resolve({ found: true, article: article });
+
+      // 1. Check primary & extra barcodes index
+      var bcIndex = store.index('barcode');
+      var req = bcIndex.get(clean);
+
+      req.onsuccess = function(e) {
+        var res = e.target.result;
+        if (res) {
+          resolve({ found: true, article: res });
         } else {
-          resolve({ found: false });
+          // 2. Fallback: check code_article index
+          var codeIndex = store.index('code_article');
+          var codeReq = codeIndex.get(clean);
+
+          codeReq.onsuccess = function(e2) {
+            var res2 = e2.target.result;
+            if (res2) {
+              resolve({ found: true, article: res2 });
+            } else {
+              resolve({ found: false });
+            }
+          };
+
+          codeReq.onerror = function() {
+            resolve({ found: false });
+          };
         }
       };
-      request.onerror = function(e) { reject(e.target.error); };
+
+      req.onerror = function() {
+        resolve({ found: false });
+      };
     });
   });
 }
@@ -147,6 +176,7 @@ function getArticleCacheCount() {
 // ─────────────────────────────────────────
 
 function queueScan(article_id, qte, article) {
+  var recId = localStorage.getItem('pmd_reception_id');
   return openDB().then(function(database) {
     return new Promise(function(resolve, reject) {
       var tx = database.transaction('pending_scans', 'readwrite');
@@ -155,9 +185,10 @@ function queueScan(article_id, qte, article) {
         type: 'scan',
         article_id: article_id,
         qte: qte,
-        article_designation: article.designation,
-        article_code: article.code_article,
-        article_unite: article.unite,
+        reception_id: recId ? parseInt(recId) : null,
+        article_designation: article ? article.designation : '',
+        article_code: article ? article.code_article : '',
+        article_unite: article ? article.unite : 'piece',
         timestamp: Date.now()
       };
       var request = store.add(scan);
@@ -168,12 +199,14 @@ function queueScan(article_id, qte, article) {
 }
 
 function queueFinish() {
+  var recId = localStorage.getItem('pmd_reception_id');
   return openDB().then(function(database) {
     return new Promise(function(resolve, reject) {
       var tx = database.transaction('pending_scans', 'readwrite');
       var store = tx.objectStore('pending_scans');
       var item = {
         type: 'finish',
+        reception_id: recId ? parseInt(recId) : null,
         timestamp: Date.now()
       };
       var request = store.add(item);
@@ -219,9 +252,15 @@ function getPendingCount() {
   });
 }
 
+var isDraining = false;
+
 function drainQueue() {
+  if (isDraining) return Promise.resolve();
+  
   return getPendingScans().then(function(items) {
-    if (items.length === 0) return;
+    if (!items || items.length === 0) return;
+    
+    isDraining = true;
     console.log('[Queue] Draining ' + items.length + ' pending items...');
 
     var chain = Promise.resolve();
@@ -234,14 +273,21 @@ function drainQueue() {
 
         // Handle finish reception item
         if (item.type === 'finish') {
-          return fetch('/api/finish-reception', { method: 'POST' })
+          return fetch('/api/finish-reception', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reception_id: item.reception_id })
+          })
             .then(function(r) { return r.json(); })
             .then(function(data) {
               if (data.success) {
                 finished = true;
                 localStorage.removeItem('pmd_reception_ref');
                 localStorage.removeItem('pmd_reception_id');
+                localStorage.removeItem('pmd_pending_finish');
                 return removePendingScan(item.id);
+              } else {
+                failed++;
               }
             })
             .catch(function() {
@@ -255,7 +301,8 @@ function drainQueue() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             article_id: item.article_id,
-            qte: item.qte
+            qte: item.qte,
+            reception_id: item.reception_id
           })
         })
         .then(function(r) { return r.json(); })
@@ -281,16 +328,19 @@ function drainQueue() {
     });
 
     return chain.then(function() {
+      isDraining = false;
       if (synced > 0) {
         showToast(synced + ' scan(s) synchronise(s)', 'success');
       }
       if (failed > 0) {
-        showToast(failed + ' element(s) non synchronise(s)', 'error');
+        showToast(failed + ' element(s) en attente', 'warning');
       }
       if (finished) {
         showToast('Reception terminee et synchronisee', 'success');
-        setTimeout(function() { window.location.href = '/'; }, 1500);
+        setTimeout(function() { window.location.href = '/'; }, 1200);
       }
+    }).catch(function() {
+      isDraining = false;
     });
   });
 }
