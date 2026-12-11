@@ -76,6 +76,10 @@ function syncArticles() {
           })
           .then(function() {
             console.log('[Queue] Synced ' + data.count + ' articles into local cache');
+            if (typeof showToast === 'function' && !window._articleSyncNotified) {
+              window._articleSyncNotified = true;
+              showToast(data.count + ' articles synchronisés (Hors-ligne prêt)', 'success');
+            }
           });
       })
       .catch(function() {
