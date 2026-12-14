@@ -1,12 +1,16 @@
 // PMD Verification Scanner - Ultra-Fast Online Mode
-
 var currentArticle = null;
 var currentQteSysteme = 0;
 var isPaused = false;
 var scanCooldown = false;
 var scanTimer = null;
+var sessionScannedArticles = {};
 
 window.addEventListener("DOMContentLoaded", function() {
+  var saved = localStorage.getItem("pmd_inv_scanned");
+  if (saved) {
+    try { sessionScannedArticles = JSON.parse(saved); } catch(e) {}
+  }
   loadSessionInfo();
   setupScanner();
   if (typeof syncArticles === 'function') {
@@ -16,8 +20,6 @@ window.addEventListener("DOMContentLoaded", function() {
     drainQueue();
   }
 });
-
-
 function loadSessionInfo() {
   fetch("/api/current-inventaire")
     .then(function(r) { return r.json(); })
@@ -29,13 +31,21 @@ function loadSessionInfo() {
           return;
         }
       } else {
-        localStorage.setItem("pmd_inventaire_id", data.id);
+        var activeId = data.id || data.inventaire_id;
+        localStorage.setItem("pmd_inventaire_id", activeId);
         localStorage.setItem("pmd_inventaire_ref", data.reference);
         document.getElementById("header-ref").textContent = data.reference;
         var badge = document.getElementById("badge-count");
         if (data.total_lignes > 0) {
           badge.textContent = data.total_lignes;
           badge.classList.remove("hidden");
+        }
+        if (data.lignes && data.lignes.length > 0) {
+          data.lignes.forEach(function(l) {
+            if (l.article_id) sessionScannedArticles[l.article_id] = l.qte_physique;
+            if (l.code_article) sessionScannedArticles[l.code_article] = l.qte_physique;
+          });
+          localStorage.setItem("pmd_inv_scanned", JSON.stringify(sessionScannedArticles));
         }
       }
     })
@@ -235,23 +245,33 @@ function showQtyPanel(article) {
 
   var input = document.getElementById("qty-input");
   var warnBox = document.getElementById("qty-existing-warn");
-  var checkData = article.already_scanned;
 
+  // Check if article was already scanned in current session (Session memory, Pending queue, or server)
+  var alreadyQty = null;
+  if (sessionScannedArticles[article.id] !== undefined) {
+    alreadyQty = sessionScannedArticles[article.id];
+  } else if (sessionScannedArticles[article.code_article] !== undefined) {
+    alreadyQty = sessionScannedArticles[article.code_article];
+  }
 
-  // Rescan detection (Server or local pending queue)
-  if ((!checkData || !checkData.exists) && typeof getPendingQueue === 'function') {
+  if (alreadyQty === null && typeof getPendingQueue === 'function') {
     var pending = getPendingQueue();
-    var foundPending = pending.find(function(p) { return p.type === 'inventaire_scan' && p.article_id === article.id; });
-    if (foundPending) {
-      checkData = { exists: true, qte_physique: foundPending.qte_physique };
+    for (var i = pending.length - 1; i >= 0; i--) {
+      if (pending[i].type === 'inventaire_scan' && (pending[i].article_id === article.id || pending[i].code_article === article.code_article)) {
+        alreadyQty = pending[i].qte_physique;
+        break;
+      }
     }
   }
 
+  if (alreadyQty === null && article.already_scanned && article.already_scanned.exists) {
+    alreadyQty = article.already_scanned.qte_physique;
+  }
 
-  if (checkData && checkData.exists) {
-    input.value = checkData.qte_physique % 1 === 0 ? checkData.qte_physique : checkData.qte_physique.toFixed(2);
+  if (alreadyQty !== null) {
+    input.value = alreadyQty % 1 === 0 ? alreadyQty : alreadyQty.toFixed(2);
     if (warnBox) {
-      document.getElementById("qty-existing-value").textContent = checkData.qte_physique + " " + (article.unite || "");
+      document.getElementById("qty-existing-value").textContent = alreadyQty + " " + (article.unite || "");
       warnBox.classList.remove("hidden");
     }
     updateEcartPreview();
@@ -339,6 +359,11 @@ function confirmAdd() {
   if (confirmBtn) confirmBtn.disabled = true;
   var article = currentArticle;
   var invId = localStorage.getItem("pmd_inventaire_id");
+
+  // Immediately track scanned article in session memory
+  sessionScannedArticles[article.id] = qte;
+  sessionScannedArticles[article.code_article] = qte;
+  localStorage.setItem("pmd_inv_scanned", JSON.stringify(sessionScannedArticles));
 
   if (!navigator.onLine) {
     // Offline mode: queue locally
@@ -463,6 +488,8 @@ function finishInventaire() {
       if (data.success) {
         localStorage.removeItem("pmd_inventaire_ref");
         localStorage.removeItem("pmd_inventaire_id");
+        localStorage.removeItem("pmd_inv_scanned");
+        sessionScannedArticles = {};
         showToast("Inventaire sauvegardé", "success");
         setTimeout(function() { window.location.href = "/verify"; }, 1000);
       } else {

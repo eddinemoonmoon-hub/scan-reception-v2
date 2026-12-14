@@ -18,9 +18,29 @@ def get_articles():
     articles = Article.query.filter_by(is_active=True).all()
     all_extras = ArticleBarcode.query.all()
 
+    from models.inventaire import Inventaire, InventaireLigne
+
     # Pre-fetch StockLevel (warehouse 20) and EconomatStock in 2 bulk queries
     stocks_wh20 = {sl.article_code: sl for sl in StockLevel.query.filter_by(warehouse_code='20').all()}
     economat_stocks = {es.article_id: es.quantity for es in EconomatStock.query.all()}
+
+    # Pre-fetch last completed inventory for each article
+    last_inv_by_article = {}
+    past_lines = db.session.query(
+        InventaireLigne.article_id,
+        InventaireLigne.qte_physique,
+        InventaireLigne.ecart,
+        Inventaire.date_inventaire
+    ).join(Inventaire).filter(
+        Inventaire.statut == 'terminee'
+    ).order_by(Inventaire.date_inventaire.asc(), InventaireLigne.id.asc()).all()
+
+    for row in past_lines:
+        last_inv_by_article[row.article_id] = {
+            'date': row.date_inventaire.strftime('%d/%m/%Y') if row.date_inventaire else '',
+            'qte_physique': row.qte_physique,
+            'ecart': row.ecart
+        }
 
     extras_by_article = {}
     for eb in all_extras:
@@ -34,6 +54,7 @@ def get_articles():
         sys_qty = sl.quantity if sl and sl.quantity is not None else 0
         p_vente = sl.price if sl and sl.price is not None else None
         eco_qty = economat_stocks.get(a.id, 0)
+        last_inv = last_inv_by_article.get(a.id)
 
         all_barcodes = []
         if a.barcode:
@@ -49,7 +70,8 @@ def get_articles():
             'unite': a.unite or 'piece',
             'stock_systeme': sys_qty,
             'prix_vente': p_vente,
-            'stock_economat': eco_qty
+            'stock_economat': eco_qty,
+            'dernier_inventaire': last_inv
         }
 
         if all_barcodes:
@@ -108,9 +130,11 @@ def lookup():
     es = EconomatStock.query.filter_by(article_id=article.id).first()
     stock_economat = es.quantity if es and es.quantity is not None else 0
 
+    from models.inventaire import Inventaire
+
     # Check if already scanned in current inventaire session
     already_scanned = {'exists': False, 'qte_physique': 0}
-    inv_id = session.get('inventaire_id')
+    inv_id = session.get('inventaire_id') or request.args.get('inventaire_id', type=int)
     if inv_id:
         ligne = InventaireLigne.query.filter_by(inventaire_id=inv_id, article_id=article.id).first()
         if ligne:
@@ -120,6 +144,20 @@ def lookup():
                 'qte_systeme': ligne.qte_systeme,
                 'ecart': ligne.ecart
             }
+
+    # Fetch last completed inventory for this article
+    last_ligne = InventaireLigne.query.join(Inventaire).filter(
+        InventaireLigne.article_id == article.id,
+        Inventaire.statut == 'terminee'
+    ).order_by(Inventaire.date_inventaire.desc(), InventaireLigne.id.desc()).first()
+
+    dernier_inventaire = None
+    if last_ligne and last_ligne.inventaire:
+        dernier_inventaire = {
+            'date': last_ligne.inventaire.date_inventaire.strftime('%d/%m/%Y') if last_ligne.inventaire.date_inventaire else '',
+            'qte_physique': last_ligne.qte_physique,
+            'ecart': last_ligne.ecart
+        }
 
     return jsonify({
         'found': True,
@@ -132,7 +170,8 @@ def lookup():
             'stock_systeme': stock_systeme,
             'prix_vente': prix_vente,
             'stock_economat': stock_economat,
-            'already_scanned': already_scanned
+            'already_scanned': already_scanned,
+            'dernier_inventaire': dernier_inventaire
         }
     })
 
@@ -468,6 +507,7 @@ def current_inventaire():
     for l in inv.lignes:
         lignes.append({
             'id': l.id,
+            'article_id': l.article_id,
             'code_article': l.article.code_article,
             'designation': l.article.designation,
             'qte_systeme': l.qte_systeme,
@@ -476,8 +516,10 @@ def current_inventaire():
             'scanned_at': l.scanned_at.strftime('%H:%M') if l.scanned_at else None
         })
 
+
     return jsonify({
         'active': True,
+        'id': inv.id,
         'inventaire_id': inv.id,
         'reference': inv.reference,
         'agent_name': inv.agent_name,
