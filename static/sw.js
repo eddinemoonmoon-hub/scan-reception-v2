@@ -1,8 +1,9 @@
-﻿// PMD Reception — Service Worker v10
-var CACHE_NAME = 'pmd-reception-v10';
+﻿// PMD Reception — Service Worker v12
+var CACHE_NAME = 'pmd-reception-v12';
 var STATIC_ASSETS = [
   '/static/css/app.css',
   '/static/js/app.js',
+  '/static/js/db.js',
   '/static/js/scanner.js',
   '/static/js/queue.js',
   '/static/js/scanner-inv.js',

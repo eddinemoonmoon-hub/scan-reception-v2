@@ -83,6 +83,25 @@
           </div>
         </div>
 
+
+        <!-- Dernier Inventaire Info -->
+        <div id="qty-last-inv" class="hidden" style="margin-top:8px;padding:8px 12px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;font-size:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;color:#64748B;font-weight:600;margin-bottom:4px;">
+            <span>Dernier Inventaire (<span id="last-inv-date">--</span>)</span>
+          </div>
+          <div style="display:flex;gap:8px;text-align:center;">
+            <div style="flex:1;background:#FFFFFF;padding:4px 8px;border-radius:6px;border:1px solid #E2E8F0;">
+              <span style="font-size:10px;color:#64748B;display:block;">Qté Comptée</span>
+              <strong id="last-inv-qte" style="color:#1E293B;font-size:13px;">--</strong>
+            </div>
+            <div style="flex:1;background:#FFFFFF;padding:4px 8px;border-radius:6px;border:1px solid #E2E8F0;">
+              <span style="font-size:10px;color:#64748B;display:block;">Écart</span>
+              <strong id="last-inv-ecart" style="font-size:13px;">--</strong>
+            </div>
+          </div>
+        </div>
+
+
         <div id="qty-ecart-preview" class="hidden" style="margin-top:8px;padding:8px 12px;border-radius:10px;font-size:13px;font-weight:600;text-align:center;"></div>
       </div>
 
@@ -160,6 +179,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/queue.js"></script>
-<script src="/static/js/scanner-inv.js"></script>
+<script src="/static/js/db.js?v=12"></script>
+<script src="/static/js/queue.js?v=12"></script>
+<script src="/static/js/scanner-inv.js?v=12"></script>
 {% endblock %}

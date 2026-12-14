@@ -145,7 +145,8 @@ function processBarcode(barcode) {
 
 
 function fallbackNetworkLookup(barcode) {
-  fetch("/api/lookup?barcode=" + encodeURIComponent(barcode))
+  var invId = localStorage.getItem("pmd_inventaire_id") || "";
+  fetch("/api/lookup?barcode=" + encodeURIComponent(barcode) + "&inventaire_id=" + encodeURIComponent(invId))
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (data.found && data.article) {
@@ -173,12 +174,15 @@ function showQtyPanel(article) {
   currentArticle = article;
   currentQteSysteme = article.stock_systeme !== undefined ? article.stock_systeme : 0;
 
+
   document.getElementById("qty-code").textContent = article.code_article;
   document.getElementById("qty-name").textContent = article.designation;
+
 
   // Stock Système
   var sysQty = currentQteSysteme;
   document.getElementById("qty-systeme").textContent = (sysQty % 1 === 0 ? sysQty : sysQty.toFixed(2)) + " " + (article.unite || "");
+
 
   // Stock Économat
   var ecoEl = document.getElementById("qty-economat");
@@ -186,6 +190,7 @@ function showQtyPanel(article) {
     var ecoQty = article.stock_economat || 0;
     ecoEl.textContent = (ecoQty % 1 === 0 ? ecoQty : ecoQty.toFixed(2)) + " " + (article.unite || "");
   }
+
 
   // Prix Vente
   var prixEl = document.getElementById("qty-prix");
@@ -201,11 +206,48 @@ function showQtyPanel(article) {
     }
   }
 
+
+  // Dernier Inventaire Info
+  var lastInvBox = document.getElementById("qty-last-inv");
+  var lastInv = article.dernier_inventaire;
+  if (lastInvBox) {
+    if (lastInv && lastInv.date) {
+      document.getElementById("last-inv-date").textContent = lastInv.date;
+      document.getElementById("last-inv-qte").textContent = lastInv.qte_physique + " " + (article.unite || "");
+      var ec = lastInv.ecart;
+      var ecEl = document.getElementById("last-inv-ecart");
+      if (ec > 0) {
+        ecEl.textContent = "+" + ec;
+        ecEl.style.color = "#2563EB";
+      } else if (ec < 0) {
+        ecEl.textContent = ec;
+        ecEl.style.color = "#DC2626";
+      } else {
+        ecEl.textContent = "0 (Juste)";
+        ecEl.style.color = "#059669";
+      }
+      lastInvBox.classList.remove("hidden");
+    } else {
+      lastInvBox.classList.add("hidden");
+    }
+  }
+
+
   var input = document.getElementById("qty-input");
   var warnBox = document.getElementById("qty-existing-warn");
   var checkData = article.already_scanned;
 
-  // Rescan detection
+
+  // Rescan detection (Server or local pending queue)
+  if ((!checkData || !checkData.exists) && typeof getPendingQueue === 'function') {
+    var pending = getPendingQueue();
+    var foundPending = pending.find(function(p) { return p.type === 'inventaire_scan' && p.article_id === article.id; });
+    if (foundPending) {
+      checkData = { exists: true, qte_physique: foundPending.qte_physique };
+    }
+  }
+
+
   if (checkData && checkData.exists) {
     input.value = checkData.qte_physique % 1 === 0 ? checkData.qte_physique : checkData.qte_physique.toFixed(2);
     if (warnBox) {
@@ -219,9 +261,11 @@ function showQtyPanel(article) {
     document.getElementById("qty-ecart-preview").classList.add("hidden");
   }
 
+
   var panel = document.getElementById("qty-panel");
   panel.classList.add("visible");
   panel.setAttribute("aria-hidden", "false");
+
 
   // Instant focus
   input.focus();
