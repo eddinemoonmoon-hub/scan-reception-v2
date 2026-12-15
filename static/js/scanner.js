@@ -76,144 +76,77 @@ function updateOfflineBanner(offline) {
 }
 
 // ─────────────────────────────────────────
-// SESSION
-// ─────────────────────────────────────────
-
-function loadSessionInfo() {
-  fetch("/api/current-reception")
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-      if (!data.active) {
-        var ref = localStorage.getItem('pmd_reception_ref');
-        // Do not kick out if offline or network failed
-        if (ref) {
-          document.getElementById("header-ref").textContent = ref;
-          return;
-        }
-        window.location.href = "/";
-        return;
-      }
-      localStorage.setItem('pmd_reception_ref', data.reference);
-      localStorage.setItem('pmd_reception_id', data.reception_id);
-      document.getElementById("header-ref").textContent = data.reference;
-      var badge = document.getElementById("badge-count");
-      if (data.total_lignes > 0) {
-        badge.textContent = data.total_lignes;
-        badge.classList.remove("hidden");
-      }
-      if (data.lignes && data.lignes.length > 0) {
-        data.lignes.forEach(function(l) {
-          if (l.code_article) sessionScannedArticles[l.code_article] = l.qte_recue;
-        });
-        localStorage.setItem("pmd_rec_scanned", JSON.stringify(sessionScannedArticles));
-      }
-    })
-    .catch(function() {
-      var ref = localStorage.getItem('pmd_reception_ref');
-      document.getElementById("header-ref").textContent = ref || "Hors ligne";
-    });
-}
-
-// ─────────────────────────────────────────
 // SCANNER SETUP
 // ─────────────────────────────────────────
 function setupScanner() {
   var manualInput = document.getElementById("manual-input");
   var manualSearchInput = document.getElementById("manual-search-input");
-
-  function focusScanInput() {
+  setTimeout(function() { if (manualInput) manualInput.focus(); }, 200);
+  setInterval(function() {
     var qtyPanel = document.getElementById("qty-panel");
-    if (!isPaused && (!qtyPanel || !qtyPanel.classList.contains("visible")) && document.activeElement !== manualSearchInput) {
+    var searchActive = document.activeElement === manualSearchInput;
+    if (!isPaused && (!qtyPanel || !qtyPanel.classList.contains("visible")) && !searchActive) {
       if (manualInput) manualInput.focus();
     }
-  }
-
-  focusScanInput();
-  setTimeout(focusScanInput, 200);
-  setTimeout(focusScanInput, 500);
-
-  // Keep focus on scan input whenever user taps screen outside search or qty panel
-  document.addEventListener("click", function(e) {
-    var qtyPanel = document.getElementById("qty-panel");
-    if (e.target === manualSearchInput || (qtyPanel && qtyPanel.classList.contains("visible"))) return;
-    setTimeout(focusScanInput, 80);
-  });
-
-  setInterval(focusScanInput, 1000);
-
-  // Method 1: detect \n or \r (Honeywell suffix) on hidden input
-  manualInput.addEventListener("input", function() {
-    var val = manualInput.value;
-    if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
-      var barcode = val.replace(/[\r\n]/g, "").trim();
-      manualInput.value = "";
-      if (barcode.length >= 3) processBarcode(barcode);
-      return;
-    }
-    clearTimeout(scanTimer);
-    scanTimer = setTimeout(function() {
-      var barcode = manualInput.value.trim();
-      if (barcode.length >= 3) {
+  }, 1000);
+  // Hidden input handlers (Laser scanner wedge)
+  if (manualInput) {
+    manualInput.addEventListener("input", function() {
+      var val = manualInput.value;
+      if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
+        var barcode = val.replace(/[\r\n]/g, "").trim();
         manualInput.value = "";
-        processBarcode(barcode);
+        if (barcode.length >= 2) processBarcode(barcode);
+        return;
       }
-    }, 150);
-  });
-
-  // Method 2: Enter key fallback on hidden input
-  manualInput.addEventListener("keydown", function(e) {
-    if (e.key === "Enter" || e.keyCode === 13) {
-      e.preventDefault();
       clearTimeout(scanTimer);
-      var barcode = manualInput.value.trim();
-      manualInput.value = "";
-      if (barcode.length >= 3) processBarcode(barcode);
-    }
-  });
-
-  // Method 3: Auto-submit on manual search input if scanned there
-  if (manualSearchInput) {
-    manualSearchInput.addEventListener("keydown", function(e) {
+      scanTimer = setTimeout(function() {
+        var barcode = manualInput.value.trim();
+        if (barcode.length >= 2) {
+          manualInput.value = "";
+          processBarcode(barcode);
+        }
+      }, 80);
+    });
+    manualInput.addEventListener("keydown", function(e) {
       if (e.key === "Enter" || e.keyCode === 13) {
         e.preventDefault();
-        manualSearch();
+        clearTimeout(scanTimer);
+        var barcode = manualInput.value.trim();
+        manualInput.value = "";
+        if (barcode.length >= 2) processBarcode(barcode);
       }
     });
+  }
+  // Manual search input handlers (Auto-scan support if focus is here)
+  if (manualSearchInput) {
     manualSearchInput.addEventListener("input", function() {
       var val = manualSearchInput.value;
       if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
-        manualSearchInput.value = val.replace(/[\r\n]/g, "").trim();
-        manualSearch();
+        var barcode = val.replace(/[\r\n]/g, "").trim();
+        manualSearchInput.value = "";
+        if (barcode.length >= 2) processBarcode(barcode);
+        return;
+      }
+      clearTimeout(scanTimer);
+      scanTimer = setTimeout(function() {
+        var barcode = manualSearchInput.value.trim();
+        if (barcode.length >= 8) {
+          manualSearchInput.value = "";
+          processBarcode(barcode);
+        }
+      }, 100);
+    });
+    manualSearchInput.addEventListener("keydown", function(e) {
+      if (e.key === "Enter" || e.keyCode === 13) {
+        e.preventDefault();
+        clearTimeout(scanTimer);
+        var barcode = manualSearchInput.value.trim();
+        manualSearchInput.value = "";
+        if (barcode.length >= 2) processBarcode(barcode);
       }
     });
   }
-
-  // Method 4: Global hardware wedge listener (catches scan if focus is on body)
-  var globalBuffer = "";
-  var globalTimer = null;
-  window.addEventListener("keydown", function(e) {
-    var qtyPanel = document.getElementById("qty-panel");
-    if (qtyPanel && qtyPanel.classList.contains("visible")) return;
-    if (document.activeElement === manualInput || document.activeElement === manualSearchInput) return;
-
-    if (e.key === "Enter" || e.keyCode === 13) {
-      if (globalBuffer.trim().length >= 3) {
-        var code = globalBuffer.trim();
-        globalBuffer = "";
-        processBarcode(code);
-      }
-      globalBuffer = "";
-      return;
-    }
-
-    if (e.key && e.key.length === 1) {
-      globalBuffer += e.key;
-      clearTimeout(globalTimer);
-      globalTimer = setTimeout(function() {
-        globalBuffer = "";
-      }, 200);
-    }
-  });
 }
 
 // ─────────────────────────────────────────
@@ -473,10 +406,9 @@ function cancelScan() { hideQtyPanel(); resumeScanning(); }
 
 function resumeScanning() {
   isPaused = false;
-  setTimeout(function() {
-    scanCooldown = false;
-    document.getElementById("manual-input").focus();
-  }, 500);
+  scanCooldown = false;
+  var manualInput = document.getElementById("manual-input");
+  if (manualInput) manualInput.focus();
 }
 
 function manualSearch() {
