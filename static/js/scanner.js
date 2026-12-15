@@ -117,49 +117,101 @@ function loadSessionInfo() {
 // ─────────────────────────────────────────
 // SCANNER SETUP
 // ─────────────────────────────────────────
-
 function setupScanner() {
   var manualInput = document.getElementById("manual-input");
   var manualSearchInput = document.getElementById("manual-search-input");
 
-  setTimeout(function() { manualInput.focus(); }, 500);
-
-  setInterval(function() {
+  function focusScanInput() {
     var qtyPanel = document.getElementById("qty-panel");
-    var searchActive = document.activeElement === manualSearchInput;
-    if (!isPaused && !qtyPanel.classList.contains("visible") && !searchActive) {
-      manualInput.focus();
+    if (!isPaused && (!qtyPanel || !qtyPanel.classList.contains("visible")) && document.activeElement !== manualSearchInput) {
+      if (manualInput) manualInput.focus();
     }
-  }, 1000);
+  }
 
-  // Method 1: detect \n or \r (Honeywell suffix)
+  focusScanInput();
+  setTimeout(focusScanInput, 200);
+  setTimeout(focusScanInput, 500);
+
+  // Keep focus on scan input whenever user taps screen outside search or qty panel
+  document.addEventListener("click", function(e) {
+    var qtyPanel = document.getElementById("qty-panel");
+    if (e.target === manualSearchInput || (qtyPanel && qtyPanel.classList.contains("visible"))) return;
+    setTimeout(focusScanInput, 80);
+  });
+
+  setInterval(focusScanInput, 1000);
+
+  // Method 1: detect \n or \r (Honeywell suffix) on hidden input
   manualInput.addEventListener("input", function() {
     var val = manualInput.value;
     if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
       var barcode = val.replace(/[\r\n]/g, "").trim();
       manualInput.value = "";
-      if (barcode.length >= 4) processBarcode(barcode);
+      if (barcode.length >= 3) processBarcode(barcode);
       return;
     }
-    // Method 2: auto-submit after 150ms pause
     clearTimeout(scanTimer);
     scanTimer = setTimeout(function() {
       var barcode = manualInput.value.trim();
-      if (barcode.length >= 4) {
+      if (barcode.length >= 3) {
         manualInput.value = "";
         processBarcode(barcode);
       }
     }, 150);
   });
 
-  // Method 3: Enter key fallback
+  // Method 2: Enter key fallback on hidden input
   manualInput.addEventListener("keydown", function(e) {
     if (e.key === "Enter" || e.keyCode === 13) {
       e.preventDefault();
       clearTimeout(scanTimer);
       var barcode = manualInput.value.trim();
       manualInput.value = "";
-      if (barcode.length >= 4) processBarcode(barcode);
+      if (barcode.length >= 3) processBarcode(barcode);
+    }
+  });
+
+  // Method 3: Auto-submit on manual search input if scanned there
+  if (manualSearchInput) {
+    manualSearchInput.addEventListener("keydown", function(e) {
+      if (e.key === "Enter" || e.keyCode === 13) {
+        e.preventDefault();
+        manualSearch();
+      }
+    });
+    manualSearchInput.addEventListener("input", function() {
+      var val = manualSearchInput.value;
+      if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
+        manualSearchInput.value = val.replace(/[\r\n]/g, "").trim();
+        manualSearch();
+      }
+    });
+  }
+
+  // Method 4: Global hardware wedge listener (catches scan if focus is on body)
+  var globalBuffer = "";
+  var globalTimer = null;
+  window.addEventListener("keydown", function(e) {
+    var qtyPanel = document.getElementById("qty-panel");
+    if (qtyPanel && qtyPanel.classList.contains("visible")) return;
+    if (document.activeElement === manualInput || document.activeElement === manualSearchInput) return;
+
+    if (e.key === "Enter" || e.keyCode === 13) {
+      if (globalBuffer.trim().length >= 3) {
+        var code = globalBuffer.trim();
+        globalBuffer = "";
+        processBarcode(code);
+      }
+      globalBuffer = "";
+      return;
+    }
+
+    if (e.key && e.key.length === 1) {
+      globalBuffer += e.key;
+      clearTimeout(globalTimer);
+      globalTimer = setTimeout(function() {
+        globalBuffer = "";
+      }, 200);
     }
   });
 }
