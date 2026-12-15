@@ -1,6 +1,4 @@
-﻿// PMD Reception — Scanner JS (Honeywell EDA51/EDA52 with Offline Support)
-
-
+﻿// PMD Reception — Scanner JS (Honeywell EDA51/EDA52 with 0ms Offline & Auto-Scan Support)
 var currentArticle = null;
 var isPaused = false;
 var scanCooldown = false;
@@ -8,61 +6,54 @@ var scanTimer = null;
 var isOffline = false;
 var sessionScannedArticles = {};
 
-
 window.addEventListener("DOMContentLoaded", function() {
   var saved = localStorage.getItem("pmd_rec_scanned");
   if (saved) {
     try { sessionScannedArticles = JSON.parse(saved); } catch(e) {}
   }
-
-  if (typeof syncArticles === 'function') {
-    syncArticles();
-  }
-
   loadSessionInfo();
   setupScanner();
   setupOfflineDetection();
+  if (typeof syncArticles === 'function') {
+    syncArticles();
+  }
+  if (typeof drainQueue === 'function') {
+    drainQueue();
+  }
 });
 
 // ─────────────────────────────────────────
 // OFFLINE DETECTION & AUTO DRAIN
 // ─────────────────────────────────────────
-
 function setupOfflineDetection() {
   isOffline = !navigator.onLine;
   updateOfflineBanner(isOffline);
-
   window.addEventListener('online', function() {
     isOffline = false;
     updateOfflineBanner(false);
-    showToast('Connexion retablie', 'success');
-    drainQueue();
+    showToast('Connexion rétablie', 'success');
+    if (typeof drainQueue === 'function') drainQueue();
   });
-
   window.addEventListener('offline', function() {
     isOffline = true;
     updateOfflineBanner(true);
-    showToast('Hors ligne - scans sauvegardes localement', 'warning');
+    showToast('Hors ligne - scans sauvegardés localement', 'warning');
   });
-
-  // Check pending queue on load
-  getPendingCount().then(function(count) {
-    if (count > 0 && navigator.onLine) {
-      showToast(count + ' scan(s) en attente de sync', 'warning');
-      drainQueue();
-    }
-  });
-
-  // Background heartbeat every 15s to auto-drain when Wi-Fi quietly reconnects
-  setInterval(function() {
-    if (navigator.onLine) {
-      getPendingCount().then(function(count) {
-        if (count > 0) {
-          drainQueue();
-        }
-      });
-    }
-  }, 15000);
+  if (typeof getPendingCount === 'function') {
+    getPendingCount().then(function(count) {
+      if (count > 0 && navigator.onLine && typeof drainQueue === 'function') {
+        showToast(count + ' scan(s) en attente de sync', 'warning');
+        drainQueue();
+      }
+    });
+    setInterval(function() {
+      if (navigator.onLine && typeof drainQueue === 'function') {
+        getPendingCount().then(function(count) {
+          if (count > 0) drainQueue();
+        });
+      }
+    }, 15000);
+  }
 }
 
 function updateOfflineBanner(offline) {
@@ -76,12 +67,52 @@ function updateOfflineBanner(offline) {
 }
 
 // ─────────────────────────────────────────
-// SCANNER SETUP
+// SESSION
+// ─────────────────────────────────────────
+function loadSessionInfo() {
+  fetch("/api/current-reception")
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (!data.active) {
+        var ref = localStorage.getItem('pmd_reception_ref');
+        if (ref) {
+          document.getElementById("header-ref").textContent = ref;
+          return;
+        }
+        window.location.href = "/";
+        return;
+      }
+      localStorage.setItem('pmd_reception_ref', data.reference);
+      localStorage.setItem('pmd_reception_id', data.reception_id);
+      document.getElementById("header-ref").textContent = data.reference;
+      var badge = document.getElementById("badge-count");
+      if (data.total_lignes > 0) {
+        badge.textContent = data.total_lignes;
+        badge.classList.remove("hidden");
+      }
+      if (data.lignes && data.lignes.length > 0) {
+        data.lignes.forEach(function(l) {
+          if (l.code_article) sessionScannedArticles[l.code_article] = l.qte_recue;
+          if (l.article_id) sessionScannedArticles[l.article_id] = l.qte_recue;
+        });
+        localStorage.setItem("pmd_rec_scanned", JSON.stringify(sessionScannedArticles));
+      }
+    })
+    .catch(function() {
+      var ref = localStorage.getItem('pmd_reception_ref');
+      document.getElementById("header-ref").textContent = ref || "Mode Hors-ligne";
+    });
+}
+
+// ─────────────────────────────────────────
+// SCANNER SETUP (Identique à Inventaire)
 // ─────────────────────────────────────────
 function setupScanner() {
   var manualInput = document.getElementById("manual-input");
   var manualSearchInput = document.getElementById("manual-search-input");
+  
   setTimeout(function() { if (manualInput) manualInput.focus(); }, 200);
+  
   setInterval(function() {
     var qtyPanel = document.getElementById("qty-panel");
     var searchActive = document.activeElement === manualSearchInput;
@@ -89,6 +120,7 @@ function setupScanner() {
       if (manualInput) manualInput.focus();
     }
   }, 1000);
+
   // Hidden input handlers (Laser scanner wedge)
   if (manualInput) {
     manualInput.addEventListener("input", function() {
@@ -108,6 +140,7 @@ function setupScanner() {
         }
       }, 80);
     });
+
     manualInput.addEventListener("keydown", function(e) {
       if (e.key === "Enter" || e.keyCode === 13) {
         e.preventDefault();
@@ -118,7 +151,8 @@ function setupScanner() {
       }
     });
   }
-  // Manual search input handlers (Auto-scan support if focus is here)
+
+  // Manual search input handlers
   if (manualSearchInput) {
     manualSearchInput.addEventListener("input", function() {
       var val = manualSearchInput.value;
@@ -131,12 +165,13 @@ function setupScanner() {
       clearTimeout(scanTimer);
       scanTimer = setTimeout(function() {
         var barcode = manualSearchInput.value.trim();
-        if (barcode.length >= 8) {
+        if (barcode.length >= 2) {
           manualSearchInput.value = "";
           processBarcode(barcode);
         }
       }, 100);
     });
+
     manualSearchInput.addEventListener("keydown", function(e) {
       if (e.key === "Enter" || e.keyCode === 13) {
         e.preventDefault();
@@ -150,75 +185,42 @@ function setupScanner() {
 }
 
 // ─────────────────────────────────────────
-// BARCODE PROCESSING (Local First)
+// BARCODE PROCESSING (Ultra-Fast 0ms Local First)
 // ─────────────────────────────────────────
-
 function processBarcode(barcode) {
   if (isPaused || scanCooldown) return;
   isPaused = true;
   scanCooldown = true;
 
-  // 1. Instant local IndexedDB lookup (0 ms)
-  localLookup(barcode)
+  // 1. Try Instant Local IndexedDB lookup (0 ms offline)
+  if (typeof localLookup === 'function') {
+    localLookup(barcode).then(function(result) {
+      if (result && result.found && result.article) {
+        showQtyPanel(result.article);
+        return;
+      }
+      fallbackNetworkLookup(barcode);
+    }).catch(function() {
+      fallbackNetworkLookup(barcode);
+    });
+  } else {
+    fallbackNetworkLookup(barcode);
+  }
+}
+
+function fallbackNetworkLookup(barcode) {
+  fetch("/api/lookup?barcode=" + encodeURIComponent(barcode))
+    .then(function(r) { return r.json(); })
     .then(function(data) {
-      if (data.found) {
-        showFound(data.article);
+      if (data.found && data.article) {
+        showQtyPanel(data.article);
       } else {
-        // 2. If not found locally and online, try server
-        if (navigator.onLine) {
-          return fetch("/api/lookup?barcode=" + encodeURIComponent(barcode))
-            .then(function(r) { return r.json(); })
-            .then(function(serverData) {
-              if (serverData.found) {
-                showFound(serverData.article);
-              } else {
-                showNotFound(barcode);
-              }
-            })
-            .catch(function() {
-              showNotFound(barcode);
-            });
-        } else {
-          showNotFound(barcode);
-        }
+        showNotFound(barcode);
       }
     })
     .catch(function() {
-      if (navigator.onLine) {
-        fetch("/api/lookup?barcode=" + encodeURIComponent(barcode))
-          .then(function(r) { return r.json(); })
-          .then(function(data) {
-            if (data.found) {
-              showFound(data.article);
-            } else {
-              showNotFound(barcode);
-            }
-          })
-          .catch(function() {
-            showToast("Erreur reseau", "error");
-            resumeScanning();
-          });
-      } else {
-        showToast("Hors ligne - article introuvable", "error");
-        resumeScanning();
-      }
+      showNotFound(barcode);
     });
-}
-
-// ─────────────────────────────────────────
-// UI STATES
-// ─────────────────────────────────────────
-
-function showFound(article) {
-  currentArticle = article;
-  document.getElementById("found-code").textContent = article.code_article;
-  document.getElementById("found-name").textContent = article.designation;
-  document.getElementById("state-found").classList.remove("hidden");
-  document.getElementById("state-notfound").classList.add("hidden");
-  setTimeout(function() {
-    document.getElementById("state-found").classList.add("hidden");
-    showQtyPanel(article);
-  }, 600);
 }
 
 function showNotFound(barcode) {
@@ -228,19 +230,23 @@ function showNotFound(barcode) {
   setTimeout(function() {
     document.getElementById("state-notfound").classList.add("hidden");
     resumeScanning();
-  }, 2000);
+  }, 1200);
 }
 
+// ─────────────────────────────────────────
+// QUANTITY PANEL (Direct Instant Opening)
+// ─────────────────────────────────────────
 function showQtyPanel(article) {
+  currentArticle = article;
   document.getElementById("qty-code").textContent = article.code_article;
   document.getElementById("qty-name").textContent = article.designation;
-  document.getElementById("qty-unite").textContent = "Unite: " + article.unite;
+  document.getElementById("qty-unite").textContent = "Unité: " + (article.unite || "");
 
   var panel = document.getElementById("qty-panel");
   var warnBox = document.getElementById("qty-existing-warn");
   var input = document.getElementById("qty-input");
-
-  warnBox.classList.add("hidden");
+  
+  if (warnBox) warnBox.classList.add("hidden");
   input.value = "";
 
   // Rescan detection (Session memory, Pending Queue, or Server)
@@ -263,10 +269,10 @@ function showQtyPanel(article) {
 
   if (alreadyQty !== null) {
     input.value = alreadyQty % 1 === 0 ? alreadyQty : alreadyQty.toFixed(2);
-    document.getElementById("qty-existing-value").textContent = alreadyQty + " " + article.unite;
-    warnBox.classList.remove("hidden");
-    input.focus();
-    input.select();
+    if (warnBox) {
+      document.getElementById("qty-existing-value").textContent = alreadyQty + " " + (article.unite || "");
+      warnBox.classList.remove("hidden");
+    }
   } else {
     var recId = localStorage.getItem('pmd_reception_id');
     if (navigator.onLine && recId && recId !== 'offline') {
@@ -275,24 +281,25 @@ function showQtyPanel(article) {
         .then(function(data) {
           if (data.exists) {
             input.value = data.qte % 1 === 0 ? data.qte : data.qte.toFixed(2);
-            document.getElementById("qty-existing-value").textContent = data.qte + " " + article.unite;
-            warnBox.classList.remove("hidden");
-            input.focus();
+            if (warnBox) {
+              document.getElementById("qty-existing-value").textContent = data.qte + " " + (article.unite || "");
+              warnBox.classList.remove("hidden");
+            }
             input.select();
-          } else {
-            input.focus();
           }
         })
-        .catch(function() {
-          input.focus();
-        });
-    } else {
-      input.focus();
+        .catch(function() {});
     }
   }
 
   panel.classList.add("visible");
   panel.setAttribute("aria-hidden", "false");
+  
+  // Instant Focus on quantity input
+  input.focus();
+  if (alreadyQty !== null) {
+    input.select();
+  }
 }
 
 function hideQtyPanel() {
@@ -300,9 +307,8 @@ function hideQtyPanel() {
   panel.classList.remove("visible");
   panel.setAttribute("aria-hidden", "true");
   currentArticle = null;
-  setTimeout(function() {
-    document.getElementById("manual-input").focus();
-  }, 400);
+  var manualInput = document.getElementById("manual-input");
+  if (manualInput) manualInput.focus();
 }
 
 function changeQty(delta) {
@@ -313,23 +319,24 @@ function changeQty(delta) {
 }
 
 // ─────────────────────────────────────────
-// CONFIRM ADD - WITH OFFLINE SUPPORT
+// CONFIRM ADD (Offline First + Server Sync)
 // ─────────────────────────────────────────
-
 function confirmAdd() {
   if (!currentArticle) return;
   var qteRaw = document.getElementById("qty-input").value;
   if (qteRaw === "" || qteRaw === null) {
-    showToast("Entrez une quantite", "warning");
+    showToast("Entrez une quantité", "warning");
     return;
   }
   var qte = parseFloat(qteRaw);
   if (isNaN(qte) || qte < 0) {
-    showToast("Quantite invalide", "warning");
+    showToast("Quantité invalide", "warning");
     return;
   }
+
   var confirmBtn = document.getElementById("confirm-add-btn");
   if (confirmBtn) confirmBtn.disabled = true;
+
   var article = currentArticle;
   var recId = localStorage.getItem('pmd_reception_id');
 
@@ -340,21 +347,28 @@ function confirmAdd() {
 
   // Offline branch
   if (!navigator.onLine || recId === 'offline') {
-    queueScan(article.id, qte, article)
-      .then(function() {
-        showToast(article.designation + " - " + qte + " " + article.unite + " (hors ligne)", "warning");
-        hideQtyPanel();
-        resumeScanning();
-      })
-      .catch(function() {
-        showToast("Erreur sauvegarde locale", "error");
-        resumeScanning();
-      });
-    if (confirmBtn) confirmBtn.disabled = false;
+    if (typeof queueScan === 'function') {
+      queueScan(article.id, qte, article)
+        .then(function() {
+          showToast(article.designation + " - " + qte + " " + article.unite + " (hors ligne)", "warning");
+          if (confirmBtn) confirmBtn.disabled = false;
+          hideQtyPanel();
+          resumeScanning();
+        })
+        .catch(function() {
+          showToast("Erreur sauvegarde locale", "error");
+          if (confirmBtn) confirmBtn.disabled = false;
+          resumeScanning();
+        });
+    } else {
+      showToast("Module hors-ligne indisponible", "error");
+      if (confirmBtn) confirmBtn.disabled = false;
+      resumeScanning();
+    }
     return;
   }
 
-  // Online branch with catch fallback
+  // Online branch
   fetch("/api/add-ligne", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -368,13 +382,15 @@ function confirmAdd() {
   .then(function(data) {
     if (data.success) {
       if (data.was_existing) {
-        showToast("Qte remplacee: " + data.old_qte + " → " + qte + " " + article.unite, "success");
+        showToast("Qte remplacée: " + data.old_qte + " → " + qte + " " + article.unite, "success");
       } else {
         showToast(article.designation + " - " + qte + " " + article.unite, "success");
       }
       var badge = document.getElementById("badge-count");
-      badge.textContent = data.total_lignes;
-      badge.classList.remove("hidden");
+      if (badge && data.total_lignes !== undefined) {
+        badge.textContent = data.total_lignes;
+        badge.classList.remove("hidden");
+      }
       hideQtyPanel();
       resumeScanning();
     } else {
@@ -384,25 +400,24 @@ function confirmAdd() {
     if (confirmBtn) confirmBtn.disabled = false;
   })
   .catch(function() {
-    queueScan(article.id, qte, article)
-      .then(function() {
-        showToast(article.designation + " sauvegarde hors ligne", "warning");
-        hideQtyPanel();
-        resumeScanning();
-      })
-      .catch(function() {
-        showToast("Erreur sauvegarde", "error");
-        resumeScanning();
-      });
+    if (typeof queueScan === 'function') {
+      queueScan(article.id, qte, article)
+        .then(function() {
+          showToast(article.designation + " sauvegardé hors ligne", "warning");
+        });
+    } else {
+      showToast("Erreur réseau", "error");
+    }
     if (confirmBtn) confirmBtn.disabled = false;
+    hideQtyPanel();
+    resumeScanning();
   });
 }
 
-// ─────────────────────────────────────────
-// OTHER ACTIONS
-// ─────────────────────────────────────────
-
-function cancelScan() { hideQtyPanel(); resumeScanning(); }
+function cancelScan() {
+  hideQtyPanel();
+  resumeScanning();
+}
 
 function resumeScanning() {
   isPaused = false;
@@ -419,27 +434,22 @@ function manualSearch() {
   processBarcode(barcode);
 }
 
-function manualLookup() {
-  var input = document.getElementById("manual-input");
-  var barcode = input.value.trim();
-  if (!barcode) { showToast("Entrez un code-barres", "warning"); return; }
-  input.value = "";
-  processBarcode(barcode);
-}
-
 function finishReception() {
   var recId = localStorage.getItem('pmd_reception_id');
-
   if (!navigator.onLine) {
-    queueFinish()
-      .then(function() {
-        localStorage.setItem('pmd_pending_finish', '1');
-        showToast('Reception sauvegardee - sync quand connexion retablie', 'warning');
-        setTimeout(function() { window.location.href = '/'; }, 1500);
-      })
-      .catch(function() {
-        showToast('Erreur sauvegarde locale', 'error');
-      });
+    if (typeof queueFinish === 'function') {
+      queueFinish()
+        .then(function() {
+          localStorage.setItem('pmd_pending_finish', '1');
+          showToast('Réception sauvegardée - sync quand connexion rétablie', 'warning');
+          setTimeout(function() { window.location.href = '/'; }, 1200);
+        })
+        .catch(function() {
+          showToast('Erreur sauvegarde locale', 'error');
+        });
+    } else {
+      window.location.href = '/';
+    }
     return;
   }
 
@@ -456,20 +466,21 @@ function finishReception() {
       localStorage.removeItem('pmd_pending_finish');
       localStorage.removeItem('pmd_rec_scanned');
       sessionScannedArticles = {};
-      showToast("Reception sauvegardee", "success");
-      setTimeout(function() { window.location.href = "/"; }, 1200);
+      showToast("Réception sauvegardée", "success");
+      setTimeout(function() { window.location.href = "/"; }, 1000);
+    } else {
+      showToast(data.message || "Erreur de clôture", "error");
     }
   })
   .catch(function() {
-    queueFinish()
-      .then(function() {
-        localStorage.setItem('pmd_pending_finish', '1');
-        showToast('Reception sauvegardee - sync quand connexion retablie', 'warning');
-        setTimeout(function() { window.location.href = '/'; }, 1500);
-      })
-      .catch(function() {
-        showToast('Erreur sauvegarde', 'error');
-      });
+    if (typeof queueFinish === 'function') {
+      queueFinish()
+        .then(function() {
+          localStorage.setItem('pmd_pending_finish', '1');
+          showToast('Réception sauvegardée - sync quand connexion rétablie', 'warning');
+          setTimeout(function() { window.location.href = '/'; }, 1200);
+        });
+    }
   });
 }
 
