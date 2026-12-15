@@ -805,6 +805,52 @@ def inventaire_delete(id):
         flash('Inventaire supprime', 'success')
     return redirect(url_for('admin.inventaires'))
 
+
+@admin.route('/inventaires/delete-period', methods=['POST'])
+@admin_required
+def inventaires_delete_period():
+    """Delete inventaires in a date period."""
+    from models.inventaire import Inventaire
+
+    date_from = (request.form.get('date_from') or '').strip()
+    date_to = (request.form.get('date_to') or '').strip()
+
+    if not date_from and not date_to:
+        flash('Indiquez au moins une date (Du ou Au) pour supprimer une periode', 'error')
+        return redirect(url_for('admin.inventaires'))
+
+    query = Inventaire.query
+
+    if date_from:
+        try:
+            df = datetime.strptime(date_from, '%Y-%m-%d').date()
+            query = query.filter(Inventaire.date_inventaire >= df)
+        except Exception:
+            flash('Date Du invalide', 'error')
+            return redirect(url_for('admin.inventaires', date_from=date_from, date_to=date_to))
+
+    if date_to:
+        try:
+            dt = datetime.strptime(date_to, '%Y-%m-%d').date()
+            query = query.filter(Inventaire.date_inventaire <= dt)
+        except Exception:
+            flash('Date Au invalide', 'error')
+            return redirect(url_for('admin.inventaires', date_from=date_from, date_to=date_to))
+
+    invs = query.all()
+    count = len(invs)
+
+    if count == 0:
+        flash('Aucun inventaire a supprimer pour cette periode', 'error')
+        return redirect(url_for('admin.inventaires', date_from=date_from, date_to=date_to))
+
+    for inv in invs:
+        db.session.delete(inv)
+
+    db.session.commit()
+    flash(f'{count} inventaire(s) supprime(s)', 'success')
+    return redirect(url_for('admin.inventaires'))
+
 @admin.route('/inventaires/<int:id>/ligne/<int:ligne_id>/edit', methods=['POST'])
 @admin_required
 def inventaire_ligne_edit(id, ligne_id):
