@@ -1,17 +1,23 @@
 ﻿// PMD Reception — Scanner JS (Honeywell EDA51/EDA52 with Offline Support)
 
+
 var currentArticle = null;
 var isPaused = false;
 var scanCooldown = false;
 var scanTimer = null;
 var isOffline = false;
+var sessionScannedArticles = {};
+
 
 window.addEventListener("DOMContentLoaded", function() {
-  syncArticles().then(function() {
-    getArticleCacheCount().then(function(count) {
-      console.log('[Scanner] Local article cache: ' + count + ' articles');
-    });
-  });
+  var saved = localStorage.getItem("pmd_rec_scanned");
+  if (saved) {
+    try { sessionScannedArticles = JSON.parse(saved); } catch(e) {}
+  }
+
+  if (typeof syncArticles === 'function') {
+    syncArticles();
+  }
 
   loadSessionInfo();
   setupScanner();
@@ -94,6 +100,12 @@ function loadSessionInfo() {
       if (data.total_lignes > 0) {
         badge.textContent = data.total_lignes;
         badge.classList.remove("hidden");
+      }
+      if (data.lignes && data.lignes.length > 0) {
+        data.lignes.forEach(function(l) {
+          if (l.code_article) sessionScannedArticles[l.code_article] = l.qte_recue;
+        });
+        localStorage.setItem("pmd_rec_scanned", JSON.stringify(sessionScannedArticles));
       }
     })
     .catch(function() {
@@ -246,27 +258,52 @@ function showQtyPanel(article) {
   warnBox.classList.add("hidden");
   input.value = "";
 
-  // Check if article already scanned in this reception (online check)
-  var recId = localStorage.getItem('pmd_reception_id');
-  if (navigator.onLine && recId) {
-    fetch("/api/check-ligne?article_id=" + article.id + "&reception_id=" + recId)
-      .then(function(r) { return r.json(); })
-      .then(function(data) {
-        if (data.exists) {
-          input.value = data.qte % 1 === 0 ? data.qte : data.qte.toFixed(2);
-          document.getElementById("qty-existing-value").textContent = data.qte + " " + article.unite;
-          warnBox.classList.remove("hidden");
-          input.focus();
-          input.select();
-        } else {
-          input.focus();
-        }
-      })
-      .catch(function() {
-        input.focus();
-      });
-  } else {
+  // Rescan detection (Session memory, Pending Queue, or Server)
+  var alreadyQty = null;
+  if (sessionScannedArticles[article.id] !== undefined) {
+    alreadyQty = sessionScannedArticles[article.id];
+  } else if (sessionScannedArticles[article.code_article] !== undefined) {
+    alreadyQty = sessionScannedArticles[article.code_article];
+  }
+
+  if (alreadyQty === null && typeof getPendingQueue === 'function') {
+    var pending = getPendingQueue();
+    for (var i = pending.length - 1; i >= 0; i--) {
+      if (pending[i].type === 'scan' && (pending[i].article_id === article.id || pending[i].article_code === article.code_article)) {
+        alreadyQty = pending[i].qte;
+        break;
+      }
+    }
+  }
+
+  if (alreadyQty !== null) {
+    input.value = alreadyQty % 1 === 0 ? alreadyQty : alreadyQty.toFixed(2);
+    document.getElementById("qty-existing-value").textContent = alreadyQty + " " + article.unite;
+    warnBox.classList.remove("hidden");
     input.focus();
+    input.select();
+  } else {
+    var recId = localStorage.getItem('pmd_reception_id');
+    if (navigator.onLine && recId && recId !== 'offline') {
+      fetch("/api/check-ligne?article_id=" + article.id + "&reception_id=" + recId)
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (data.exists) {
+            input.value = data.qte % 1 === 0 ? data.qte : data.qte.toFixed(2);
+            document.getElementById("qty-existing-value").textContent = data.qte + " " + article.unite;
+            warnBox.classList.remove("hidden");
+            input.focus();
+            input.select();
+          } else {
+            input.focus();
+          }
+        })
+        .catch(function() {
+          input.focus();
+        });
+    } else {
+      input.focus();
+    }
   }
 
   panel.classList.add("visible");
@@ -311,8 +348,13 @@ function confirmAdd() {
   var article = currentArticle;
   var recId = localStorage.getItem('pmd_reception_id');
 
+  // Immediately track in session memory for instant rescan alerts
+  sessionScannedArticles[article.id] = qte;
+  sessionScannedArticles[article.code_article] = qte;
+  localStorage.setItem("pmd_rec_scanned", JSON.stringify(sessionScannedArticles));
+
   // Offline branch
-  if (!navigator.onLine) {
+  if (!navigator.onLine || recId === 'offline') {
     queueScan(article.id, qte, article)
       .then(function() {
         showToast(article.designation + " - " + qte + " " + article.unite + " (hors ligne)", "warning");
@@ -428,6 +470,8 @@ function finishReception() {
       localStorage.removeItem('pmd_reception_ref');
       localStorage.removeItem('pmd_reception_id');
       localStorage.removeItem('pmd_pending_finish');
+      localStorage.removeItem('pmd_rec_scanned');
+      sessionScannedArticles = {};
       showToast("Reception sauvegardee", "success");
       setTimeout(function() { window.location.href = "/"; }, 1200);
     }

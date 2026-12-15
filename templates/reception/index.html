@@ -25,7 +25,51 @@
 
   <main class="app-main">
 
-    <!-- 1. VERIFICATION RAYONNAGE -->
+
+    <!-- Active Reception card (if reception active) -->
+    <div id="active-rec-card" class="card hidden" style="border-left:4px solid #2563EB;margin-bottom:14px;">
+      <div class="card-header" style="color:#2563EB;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+          <path d="M12 9v4M12 17h.01" stroke="#2563EB" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span>Réception en cours</span>
+      </div>
+      <p class="card-text" id="active-rec-ref" style="font-weight:600;color:#1E293B;"></p>
+      <div class="btn-row" style="margin-top:10px;">
+        <button class="btn-primary" style="background:#2563EB;" onclick="window.location.href='/scan'">Continuer Réception</button>
+      </div>
+    </div>
+
+
+    <!-- 1. RECEPTION FOURNISSEURS -->
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-header" style="color:#2563EB;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+          <path d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Réception Fournisseurs</span>
+      </div>
+      <p class="card-text">Scanner les bons de livraison et réceptions marchandises</p>
+
+      <div class="form-group" style="margin-bottom:12px;">
+        <select id="fournisseur_select" class="form-input">
+          <option value="">-- Choisir Fournisseur (Optionnel) --</option>
+          {% for f in fournisseurs %}
+          <option value="{{ f.id }}">{{ f.nom }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <button class="btn-primary btn-full" style="background:#2563EB;" onclick="startReception()">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+          <path d="M12 5v14M5 12h14" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+        Démarrer Réception
+      </button>
+    </div>
+
+
+    <!-- 2. VERIFICATION RAYONNAGE -->
     <a href="/verify" style="display:block;margin-bottom:14px;text-decoration:none;">
       <div class="card" style="background:linear-gradient(135deg, #FF6B00 0%, #E85D00 100%);border:none;color:white;">
         <div style="display:flex;align-items:center;gap:14px;">
@@ -45,7 +89,8 @@
       </div>
     </a>
 
-    <!-- 2. ECONOMAT ENTREE -->
+
+    <!-- 3. ECONOMAT ENTREE -->
     <div class="card" style="margin-bottom:14px;">
       <div class="card-header" style="color:#059669;">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
@@ -55,9 +100,11 @@
       </div>
       <p class="card-text">Ajouter des articles reçus dans le stock de l'économat</p>
 
+
       <div class="form-group" style="margin-bottom:12px;">
         <input type="text" id="agent_entree" class="form-input" placeholder="Nom agent..." required>
       </div>
+
 
       <button class="btn-success btn-full" onclick="startEconomat('entree')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
@@ -67,7 +114,8 @@
       </button>
     </div>
 
-    <!-- 3. ECONOMAT SORTIE -->
+
+    <!-- 4. ECONOMAT SORTIE -->
     <div class="card" style="margin-bottom:14px;">
       <div class="card-header" style="color:#DC2626;">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
@@ -77,9 +125,11 @@
       </div>
       <p class="card-text">Prélever des articles pour alimenter le rayon</p>
 
+
       <div class="form-group" style="margin-bottom:12px;">
         <input type="text" id="agent_sortie" class="form-input" placeholder="Nom agent..." required>
       </div>
+
 
       <button class="btn-danger btn-full" onclick="startEconomat('sortie')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
@@ -88,6 +138,7 @@
         Démarrer Sortie Économat
       </button>
     </div>
+
 
     <!-- Active session card (if economat active) -->
     <div id="active-eco-card" class="card hidden">
@@ -102,6 +153,7 @@
         <button class="btn-secondary" onclick="window.location.href='/economat/scan'">Continuer</button>
       </div>
     </div>
+
 
   </main>
 
@@ -126,8 +178,70 @@
 {% block scripts %}
 <script>
 window.addEventListener('DOMContentLoaded', function() {
+  checkActiveReception();
   checkActiveEconomat();
 });
+
+
+function checkActiveReception() {
+  fetch('/api/current-reception')
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (data.active) {
+        localStorage.setItem('pmd_reception_id', data.reception_id);
+        localStorage.setItem('pmd_reception_ref', data.reference);
+        document.getElementById('active-rec-card').classList.remove('hidden');
+        document.getElementById('active-rec-ref').textContent = data.reference + (data.fournisseur ? ' (' + data.fournisseur + ')' : '');
+      }
+    })
+    .catch(function() {
+      var localRef = localStorage.getItem('pmd_reception_ref');
+      if (localRef) {
+        document.getElementById('active-rec-card').classList.remove('hidden');
+        document.getElementById('active-rec-ref').textContent = localRef + ' (Hors-ligne)';
+      }
+    });
+}
+
+
+function startReception() {
+  var fourId = document.getElementById('fournisseur_select').value;
+  var payload = { fournisseur_id: fourId ? parseInt(fourId) : null };
+
+  if (!navigator.onLine) {
+    var localRef = 'REC-LOCAL-' + Date.now().toString().slice(-6);
+    localStorage.setItem('pmd_reception_ref', localRef);
+    localStorage.setItem('pmd_reception_id', 'offline');
+    showToast('Réception hors-ligne démarrée', 'warning');
+    setTimeout(function() { window.location.href = '/scan'; }, 500);
+    return;
+  }
+
+  fetch('/api/start-reception', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    if (data.success) {
+      localStorage.setItem('pmd_reception_id', data.reception_id);
+      localStorage.setItem('pmd_reception_ref', data.reference);
+      showToast('Réception ' + data.reference + ' démarrée', 'success');
+      setTimeout(function() { window.location.href = '/scan'; }, 500);
+    } else {
+      showToast('Erreur démarrage réception', 'error');
+    }
+  })
+  .catch(function() {
+    var localRef = 'REC-LOCAL-' + Date.now().toString().slice(-6);
+    localStorage.setItem('pmd_reception_ref', localRef);
+    localStorage.setItem('pmd_reception_id', 'offline');
+    showToast('Réception hors-ligne démarrée', 'warning');
+    setTimeout(function() { window.location.href = '/scan'; }, 500);
+  });
+}
+
 
 function checkActiveEconomat() {
   fetch('/api/economat/current')
