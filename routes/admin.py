@@ -66,14 +66,20 @@ def dashboard():
 @admin.route('/articles')
 @admin_required
 def articles():
-    search = request.args.get('q', '')
+    search = request.args.get('q', '').strip()
     query = Article.query
     if search:
+        from models.article_barcode import ArticleBarcode
+        extra_art_ids = db.session.query(ArticleBarcode.article_id).filter(
+            ArticleBarcode.barcode.ilike(f'%{search}%')
+        ).subquery()
+
         query = query.filter(
             db.or_(
                 Article.designation.ilike(f'%{search}%'),
                 Article.code_article.ilike(f'%{search}%'),
-                Article.barcode.ilike(f'%{search}%')
+                Article.barcode.ilike(f'%{search}%'),
+                Article.id.in_(extra_art_ids)
             )
         )
     page = request.args.get("page", 1, type=int)

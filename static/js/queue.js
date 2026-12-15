@@ -134,25 +134,48 @@ function storeArticles(articles) {
 function localLookup(query) {
   var clean = (query || '').toString().trim();
   if (!clean) return Promise.resolve({ found: false });
-
   return openDB().then(function(database) {
     return new Promise(function(resolve) {
       var tx = database.transaction('articles', 'readonly');
       var store = tx.objectStore('articles');
-
-      // 1. Check primary & extra barcodes index
       var bcIndex = store.index('barcode');
-      var req = bcIndex.get(clean);
 
+      // 1. Try exact barcode match
+      var req = bcIndex.get(clean);
       req.onsuccess = function(e) {
         var res = e.target.result;
         if (res) {
           resolve({ found: true, article: res });
+          return;
+        }
+
+        // 2. Try leading-zero variation (13-digit EAN vs 12-digit UPC)
+        var altBarcode = null;
+        if (clean.length === 13 && clean.charAt(0) === '0') {
+          altBarcode = clean.substring(1);
+        } else if (clean.length === 12) {
+          altBarcode = '0' + clean;
+        }
+
+        if (altBarcode) {
+          var altReq = bcIndex.get(altBarcode);
+          altReq.onsuccess = function(eAlt) {
+            var resAlt = eAlt.target.result;
+            if (resAlt) {
+              resolve({ found: true, article: resAlt });
+              return;
+            }
+            tryCodeArticle();
+          };
+          altReq.onerror = tryCodeArticle;
         } else {
-          // 2. Fallback: check code_article index
+          tryCodeArticle();
+        }
+
+        function tryCodeArticle() {
+          // 3. Fallback: check code_article index
           var codeIndex = store.index('code_article');
           var codeReq = codeIndex.get(clean);
-
           codeReq.onsuccess = function(e2) {
             var res2 = e2.target.result;
             if (res2) {
@@ -161,13 +184,11 @@ function localLookup(query) {
               resolve({ found: false });
             }
           };
-
           codeReq.onerror = function() {
             resolve({ found: false });
           };
         }
       };
-
       req.onerror = function() {
         resolve({ found: false });
       };

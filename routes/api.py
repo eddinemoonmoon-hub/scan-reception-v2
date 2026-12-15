@@ -99,24 +99,33 @@ def lookup():
     from models.inventaire import InventaireLigne
 
     barcode = request.args.get('barcode', '').strip()
-
     if not barcode:
         return jsonify({'found': False, 'message': 'Code-barres vide'})
 
-    # 1. Search primary barcode
-    article = Article.query.filter_by(barcode=barcode, is_active=True).first()
+    # Generate candidate variations (exact, without leading zero, with leading zero)
+    candidates = [barcode]
+    if len(barcode) == 13 and barcode.startswith('0'):
+        candidates.append(barcode[1:])
+    elif len(barcode) == 12:
+        candidates.append('0' + barcode)
 
-    # 2. Search extra barcodes
-    if not article:
-        extra = ArticleBarcode.query.filter_by(barcode=barcode).first()
+    article = None
+    for cand in candidates:
+        # 1. Search primary barcode
+        article = Article.query.filter(Article.barcode == cand, Article.is_active == True).first()
+        if article:
+            break
+        # 2. Search extra barcodes
+        extra = ArticleBarcode.query.filter(ArticleBarcode.barcode == cand).first()
         if extra:
-            article = db.session.get(Article, extra.article_id)
-            if article and not article.is_active:
-                article = None
-
-    # 3. Fallback: search by code_article directly
-    if not article:
-        article = Article.query.filter_by(code_article=barcode, is_active=True).first()
+            art = db.session.get(Article, extra.article_id)
+            if art and art.is_active:
+                article = art
+                break
+        # 3. Fallback: search by code_article directly
+        article = Article.query.filter(db.func.lower(Article.code_article) == cand.lower(), Article.is_active == True).first()
+        if article:
+            break
 
     if not article:
         return jsonify({'found': False, 'message': 'Article non trouve'})
@@ -697,7 +706,6 @@ def articles_sync():
 
         if code in existing_codes:
             art = existing_codes[code]
-
             if art.id is None:
                 for bc in barcodes_list:
                     bc = str(bc).strip()
@@ -732,12 +740,18 @@ def articles_sync():
                     if bc in existing_primary_barcodes or bc in existing_extra_barcodes:
                         continue
 
-                    new_extras_for_existing.append(
-                        ArticleBarcode(article_id=art.id, barcode=bc)
-                    )
-                    existing_extra_barcodes.add(bc)
+                    # If article has no primary barcode, promote first available barcode
+                    if not art.barcode:
+                        art.barcode = bc
+                        art_current_barcodes.add(bc)
+                        existing_primary_barcodes.add(bc)
+                        changed = True
+                    else:
+                        new_extras_for_existing.append(
+                            ArticleBarcode(article_id=art.id, barcode=bc)
+                        )
+                        existing_extra_barcodes.add(bc)
                     new_barcodes += 1
-
                 if changed:
                     updated += 1
 
