@@ -704,20 +704,33 @@ def articles_sync():
     pending_extras_for_new = []
 
     for item in articles_data:
-        code = str(item.get('code', '') or '').strip()
-        desig = str(item.get('designation', '') or '').strip()
-        cat = str(item.get('categorie', '') or 'Non classé').strip() or 'Non classé'
-        last_po_num = str(item.get('last_po_num', '') or '').strip() or None
-        last_po_date = str(item.get('last_po_date', '') or '').strip() or None
-        last_po_qty = item.get('last_po_qty')
+        code = str(
+            item.get("code_article") or item.get("code") or ""
+        ).strip()
+        desig = str(item.get("designation", "") or "").strip()
+        cat = (
+            str(item.get("categorie", "") or "Non classé").strip()
+            or "Non classé"
+        )
+
+        last_po_num = str(item.get("last_po_num", "") or "").strip() or None
+        last_po_date = str(item.get("last_po_date", "") or "").strip() or None
+        last_po_qty = item.get("last_po_qty")
         try:
-            last_po_qty = float(last_po_qty) if last_po_qty is not None else None
+            last_po_qty = (
+                float(last_po_qty) if last_po_qty is not None else None
+            )
         except (TypeError, ValueError):
             last_po_qty = None
-        last_po_supplier = str(item.get('last_po_supplier', '') or '').strip() or None
-        barcodes_list = item.get('barcodes', [])
+        last_po_supplier = (
+            str(item.get("last_po_supplier", "") or "").strip() or None
+        )
+
+        barcodes_list = item.get("barcodes", [])
+
         if not code or not desig:
             continue
+
         if code in existing_codes:
             art = existing_codes[code]
             if art.id is None:
@@ -725,7 +738,10 @@ def articles_sync():
                     bc = str(bc).strip()
                     if not bc:
                         continue
-                    if bc in existing_primary_barcodes or bc in existing_extra_barcodes:
+                    if (
+                        bc in existing_primary_barcodes
+                        or bc in existing_extra_barcodes
+                    ):
                         continue
                     pending_extras_for_new.append((code, bc))
                     existing_extra_barcodes.add(bc)
@@ -738,16 +754,16 @@ def articles_sync():
                 if art.categorie != cat:
                     art.categorie = cat
                     changed = True
-                if last_po_num is not None and art.last_po_num != last_po_num:
+                if art.last_po_num != last_po_num:
                     art.last_po_num = last_po_num
                     changed = True
-                if last_po_date is not None and art.last_po_date != last_po_date:
+                if art.last_po_date != last_po_date:
                     art.last_po_date = last_po_date
                     changed = True
-                if last_po_qty is not None and art.last_po_qty != last_po_qty:
+                if art.last_po_qty != last_po_qty:
                     art.last_po_qty = last_po_qty
                     changed = True
-                if last_po_supplier is not None and art.last_po_supplier != last_po_supplier:
+                if art.last_po_supplier != last_po_supplier:
                     art.last_po_supplier = last_po_supplier
                     changed = True
                 art_current_barcodes = set()
