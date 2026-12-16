@@ -249,6 +249,24 @@ function showQtyPanel(article) {
   if (warnBox) warnBox.classList.add("hidden");
   input.value = "";
 
+  // Preview instantané 0 ms du Dernier Bon de Commande
+  var poBox = document.getElementById("qty-last-po");
+  if (poBox) {
+    if (article.last_po_num || (article.last_po_qty !== null && article.last_po_qty !== undefined && article.last_po_qty !== '')) {
+      var poNumEl = document.getElementById("last-po-num");
+      if (poNumEl) poNumEl.textContent = article.last_po_num ? "BC #" + article.last_po_num : "";
+      var qVal = article.last_po_qty;
+      var qText = (qVal !== null && qVal !== undefined && qVal !== '') ? ((qVal % 1 === 0 ? qVal : parseFloat(qVal).toFixed(2)) + " " + (article.unite || "")) : "--";
+      var poQtyEl = document.getElementById("last-po-qty");
+      if (poQtyEl) poQtyEl.textContent = qText;
+      var poDateEl = document.getElementById("last-po-date");
+      if (poDateEl) poDateEl.textContent = article.last_po_date || "--";
+      poBox.classList.remove("hidden");
+    } else {
+      poBox.classList.add("hidden");
+    }
+  }
+
   // Rescan detection (Session memory, Pending Queue, or Server)
   var alreadyQty = null;
   if (sessionScannedArticles[article.id] !== undefined) {

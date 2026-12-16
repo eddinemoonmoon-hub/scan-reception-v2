@@ -79,7 +79,24 @@
         <div class="qty-name" id="qty-name"></div>
         <div class="qty-unite" id="qty-unite"></div>
         <div id="qty-existing-warn" class="alert-warning hidden" style="margin-top:10px;padding:10px 12px;font-size:13px;">
-          <strong>Deja scanne</strong> - Qte actuelle: <span id="qty-existing-value">0</span>
+          <strong>Déjà scanné</strong> - Qté actuelle: <span id="qty-existing-value">0</span>
+        </div>
+        <!-- Dernier Bon de Commande Info -->
+        <div id="qty-last-po" class="hidden" style="margin-top:8px;padding:8px 12px;background:#EFF6FF;border:1px solid #BFDBFE;border-radius:10px;font-size:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;color:#1E40AF;font-weight:600;margin-bottom:4px;">
+            <span>Dernier Bon de Commande</span>
+            <span id="last-po-num" style="font-weight:700;color:#1D4ED8;">--</span>
+          </div>
+          <div style="display:flex;gap:8px;text-align:center;margin-top:4px;">
+            <div style="flex:1;background:#FFFFFF;padding:4px 8px;border-radius:6px;border:1px solid #DBEAFE;">
+              <span style="font-size:10px;color:#64748B;display:block;">Qté Commandée</span>
+              <strong id="last-po-qty" style="color:#1D4ED8;font-size:15px;font-weight:800;">--</strong>
+            </div>
+            <div style="flex:1;background:#FFFFFF;padding:4px 8px;border-radius:6px;border:1px solid #DBEAFE;">
+              <span style="font-size:10px;color:#64748B;display:block;">Date Commande</span>
+              <strong id="last-po-date" style="color:#1E293B;font-size:13px;">--</strong>
+            </div>
+          </div>
         </div>
       </div>
       <div class="qty-input-wrap">
@@ -170,7 +187,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/db.js?v=14"></script>
-<script src="/static/js/queue.js?v=14"></script>
-<script src="/static/js/scanner.js?v=14"></script>
+<script src="/static/js/db.js?v=15"></script>
+<script src="/static/js/queue.js?v=15"></script>
+<script src="/static/js/scanner.js?v=15"></script>
 {% endblock %}

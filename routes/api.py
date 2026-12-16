@@ -71,7 +71,11 @@ def get_articles():
             'stock_systeme': sys_qty,
             'prix_vente': p_vente,
             'stock_economat': eco_qty,
-            'dernier_inventaire': last_inv
+            'dernier_inventaire': last_inv,
+            'last_po_num': a.last_po_num,
+            'last_po_date': a.last_po_date,
+            'last_po_qty': a.last_po_qty,
+            'last_po_supplier': a.last_po_supplier
         }
 
         if all_barcodes:
@@ -180,7 +184,11 @@ def lookup():
             'prix_vente': prix_vente,
             'stock_economat': stock_economat,
             'already_scanned': already_scanned,
-            'dernier_inventaire': dernier_inventaire
+            'dernier_inventaire': dernier_inventaire,
+            'last_po_num': article.last_po_num,
+            'last_po_date': article.last_po_date,
+            'last_po_qty': article.last_po_qty,
+            'last_po_supplier': article.last_po_supplier
         }
     })
 
@@ -699,11 +707,17 @@ def articles_sync():
         code = str(item.get('code', '') or '').strip()
         desig = str(item.get('designation', '') or '').strip()
         cat = str(item.get('categorie', '') or 'Non classé').strip() or 'Non classé'
+        last_po_num = str(item.get('last_po_num', '') or '').strip() or None
+        last_po_date = str(item.get('last_po_date', '') or '').strip() or None
+        last_po_qty = item.get('last_po_qty')
+        try:
+            last_po_qty = float(last_po_qty) if last_po_qty is not None else None
+        except (TypeError, ValueError):
+            last_po_qty = None
+        last_po_supplier = str(item.get('last_po_supplier', '') or '').strip() or None
         barcodes_list = item.get('barcodes', [])
-
         if not code or not desig:
             continue
-
         if code in existing_codes:
             art = existing_codes[code]
             if art.id is None:
@@ -724,13 +738,23 @@ def articles_sync():
                 if art.categorie != cat:
                     art.categorie = cat
                     changed = True
-
+                if last_po_num is not None and art.last_po_num != last_po_num:
+                    art.last_po_num = last_po_num
+                    changed = True
+                if last_po_date is not None and art.last_po_date != last_po_date:
+                    art.last_po_date = last_po_date
+                    changed = True
+                if last_po_qty is not None and art.last_po_qty != last_po_qty:
+                    art.last_po_qty = last_po_qty
+                    changed = True
+                if last_po_supplier is not None and art.last_po_supplier != last_po_supplier:
+                    art.last_po_supplier = last_po_supplier
+                    changed = True
                 art_current_barcodes = set()
                 if art.barcode:
                     art_current_barcodes.add(art.barcode)
                 for eb in art.barcodes:
                     art_current_barcodes.add(eb.barcode)
-
                 for bc in barcodes_list:
                     bc = str(bc).strip()
                     if not bc:
@@ -739,7 +763,6 @@ def articles_sync():
                         continue
                     if bc in existing_primary_barcodes or bc in existing_extra_barcodes:
                         continue
-
                     # If article has no primary barcode, promote first available barcode
                     if not art.barcode:
                         art.barcode = bc
@@ -754,11 +777,9 @@ def articles_sync():
                     new_barcodes += 1
                 if changed:
                     updated += 1
-
         else:
             primary_barcode = None
             other_barcodes = []
-
             for bc in barcodes_list:
                 bc = str(bc).strip()
                 if not bc:
@@ -771,22 +792,23 @@ def articles_sync():
                 else:
                     other_barcodes.append(bc)
                     existing_extra_barcodes.add(bc)
-
             new_art = Article(
                 code_article=code,
                 designation=desig,
                 barcode=primary_barcode,
                 unite='piece',
                 categorie=cat,
+                last_po_num=last_po_num,
+                last_po_date=last_po_date,
+                last_po_qty=last_po_qty,
+                last_po_supplier=last_po_supplier,
                 is_active=True
             )
             new_articles_batch.append(new_art)
             existing_codes[code] = new_art
-
             for bc in other_barcodes:
                 pending_extras_for_new.append((code, bc))
                 new_barcodes += 1
-
             created += 1
 
     db.session.commit()

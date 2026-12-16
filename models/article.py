@@ -10,6 +10,10 @@ class Article(db.Model):
     barcode      = db.Column(db.String(100), unique=True, nullable=True)
     unite        = db.Column(db.String(20), default='piece')
     categorie    = db.Column(db.String(100), nullable=True, default='Non classé')
+    last_po_num      = db.Column(db.String(100), nullable=True)
+    last_po_date     = db.Column(db.String(20), nullable=True)
+    last_po_qty      = db.Column(db.Float, nullable=True)
+    last_po_supplier = db.Column(db.String(200), nullable=True)
     is_active    = db.Column(db.Boolean, default=True)
     created_at   = db.Column(db.DateTime, default=datetime.utcnow)
 
