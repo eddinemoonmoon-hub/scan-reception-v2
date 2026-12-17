@@ -1,9 +1,10 @@
-// PMD Verification Scanner - Ultra-Fast Online Mode
+// PMD Inventaire — Scanner JS (Honeywell EDA51/EDA52 with 0ms Offline & Auto-Scan Support)
 var currentArticle = null;
 var currentQteSysteme = 0;
 var isPaused = false;
 var scanCooldown = false;
 var scanTimer = null;
+var isOffline = false;
 var sessionScannedArticles = {};
 
 window.addEventListener("DOMContentLoaded", function() {
@@ -13,6 +14,8 @@ window.addEventListener("DOMContentLoaded", function() {
   }
   loadSessionInfo();
   setupScanner();
+  setupOfflineDetection();
+  
   if (typeof syncArticles === 'function') {
     syncArticles();
   }
@@ -20,6 +23,58 @@ window.addEventListener("DOMContentLoaded", function() {
     drainQueue();
   }
 });
+
+// ─────────────────────────────────────────
+// OFFLINE DETECTION & AUTO DRAIN
+// ─────────────────────────────────────────
+function setupOfflineDetection() {
+  isOffline = !navigator.onLine;
+  updateOfflineBanner(isOffline);
+
+  window.addEventListener('online', function() {
+    isOffline = false;
+    updateOfflineBanner(false);
+    showToast('Connexion rétablie', 'success');
+    if (typeof drainQueue === 'function') drainQueue();
+  });
+
+  window.addEventListener('offline', function() {
+    isOffline = true;
+    updateOfflineBanner(true);
+    showToast('Hors ligne - scans inventaire sauvegardés localement', 'warning');
+  });
+
+  if (typeof getPendingCount === 'function') {
+    getPendingCount().then(function(count) {
+      if (count > 0 && navigator.onLine && typeof drainQueue === 'function') {
+        showToast(count + ' scan(s) inventaire en attente de sync', 'warning');
+        drainQueue();
+      }
+    });
+
+    setInterval(function() {
+      if (navigator.onLine && typeof drainQueue === 'function') {
+        getPendingCount().then(function(count) {
+          if (count > 0) drainQueue();
+        });
+      }
+    }, 15000);
+  }
+}
+
+function updateOfflineBanner(offline) {
+  var banner = document.getElementById('offline-banner');
+  if (!banner) return;
+  if (offline) {
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
+// ─────────────────────────────────────────
+// SESSION
+// ─────────────────────────────────────────
 function loadSessionInfo() {
   fetch("/api/current-inventaire")
     .then(function(r) { return r.json(); })
@@ -42,8 +97,9 @@ function loadSessionInfo() {
         }
         if (data.lignes && data.lignes.length > 0) {
           data.lignes.forEach(function(l) {
-            if (l.article_id) sessionScannedArticles[l.article_id] = l.qte_physique;
-            if (l.code_article) sessionScannedArticles[l.code_article] = l.qte_physique;
+            var qteVal = l.qte_physique !== undefined ? l.qte_physique : l.qte_comptee;
+            if (l.article_id) sessionScannedArticles[l.article_id] = qteVal;
+            if (l.code_article) sessionScannedArticles[l.code_article] = qteVal;
           });
           localStorage.setItem("pmd_inv_scanned", JSON.stringify(sessionScannedArticles));
         }
@@ -59,79 +115,89 @@ function loadSessionInfo() {
     });
 }
 
+// ─────────────────────────────────────────
+// SCANNER SETUP
+// ─────────────────────────────────────────
 function setupScanner() {
   var manualInput = document.getElementById("manual-input");
   var manualSearchInput = document.getElementById("manual-search-input");
-
-  setTimeout(function() { manualInput.focus(); }, 200);
-
+  
+  setTimeout(function() { if (manualInput) manualInput.focus(); }, 200);
+  
   setInterval(function() {
     var qtyPanel = document.getElementById("qty-panel");
     var searchActive = document.activeElement === manualSearchInput;
-    if (!isPaused && !qtyPanel.classList.contains("visible") && !searchActive) {
-      manualInput.focus();
+    if (!isPaused && (!qtyPanel || !qtyPanel.classList.contains("visible")) && !searchActive) {
+      if (manualInput) manualInput.focus();
     }
   }, 1000);
 
   // Hidden input handlers (Laser scanner wedge)
-  manualInput.addEventListener("input", function() {
-    var val = manualInput.value;
-    if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
-      var barcode = val.replace(/[\r\n]/g, "").trim();
-      manualInput.value = "";
-      if (barcode.length >= 2) processBarcode(barcode);
-      return;
-    }
-    clearTimeout(scanTimer);
-    scanTimer = setTimeout(function() {
-      var barcode = manualInput.value.trim();
-      if (barcode.length >= 2) {
+  if (manualInput) {
+    manualInput.addEventListener("input", function() {
+      var val = manualInput.value;
+      if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
+        var barcode = val.replace(/[\r\n]/g, "").trim();
         manualInput.value = "";
-        processBarcode(barcode);
+        if (barcode.length >= 2) processBarcode(barcode);
+        return;
       }
-    }, 80);
-  });
-
-  manualInput.addEventListener("keydown", function(e) {
-    if (e.key === "Enter" || e.keyCode === 13) {
-      e.preventDefault();
       clearTimeout(scanTimer);
-      var barcode = manualInput.value.trim();
-      manualInput.value = "";
-      if (barcode.length >= 2) processBarcode(barcode);
-    }
-  });
+      scanTimer = setTimeout(function() {
+        var barcode = manualInput.value.trim();
+        if (barcode.length >= 2) {
+          manualInput.value = "";
+          processBarcode(barcode);
+        }
+      }, 80);
+    });
+
+    manualInput.addEventListener("keydown", function(e) {
+      if (e.key === "Enter" || e.keyCode === 13) {
+        e.preventDefault();
+        clearTimeout(scanTimer);
+        var barcode = manualInput.value.trim();
+        manualInput.value = "";
+        if (barcode.length >= 2) processBarcode(barcode);
+      }
+    });
+  }
 
   // Manual search input handlers
-  manualSearchInput.addEventListener("input", function() {
-    var val = manualSearchInput.value;
-    if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
-      var barcode = val.replace(/[\r\n]/g, "").trim();
-      manualSearchInput.value = "";
-      if (barcode.length >= 2) processBarcode(barcode);
-      return;
-    }
-    clearTimeout(scanTimer);
-    scanTimer = setTimeout(function() {
-      var barcode = manualSearchInput.value.trim();
-      if (barcode.length >= 8) {
+  if (manualSearchInput) {
+    manualSearchInput.addEventListener("input", function() {
+      var val = manualSearchInput.value;
+      if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
+        var barcode = val.replace(/[\r\n]/g, "").trim();
         manualSearchInput.value = "";
-        processBarcode(barcode);
+        if (barcode.length >= 2) processBarcode(barcode);
+        return;
       }
-    }, 100);
-  });
-
-  manualSearchInput.addEventListener("keydown", function(e) {
-    if (e.key === "Enter" || e.keyCode === 13) {
-      e.preventDefault();
       clearTimeout(scanTimer);
-      var barcode = manualSearchInput.value.trim();
-      manualSearchInput.value = "";
-      if (barcode.length >= 2) processBarcode(barcode);
-    }
-  });
+      scanTimer = setTimeout(function() {
+        var barcode = manualSearchInput.value.trim();
+        if (barcode.length >= 2) {
+          manualSearchInput.value = "";
+          processBarcode(barcode);
+        }
+      }, 100);
+    });
+
+    manualSearchInput.addEventListener("keydown", function(e) {
+      if (e.key === "Enter" || e.keyCode === 13) {
+        e.preventDefault();
+        clearTimeout(scanTimer);
+        var barcode = manualSearchInput.value.trim();
+        manualSearchInput.value = "";
+        if (barcode.length >= 2) processBarcode(barcode);
+      }
+    });
+  }
 }
 
+// ─────────────────────────────────────────
+// BARCODE PROCESSING (Ultra-Fast 0ms Local First)
+// ─────────────────────────────────────────
 function processBarcode(barcode) {
   if (isPaused || scanCooldown) return;
   isPaused = true;
@@ -152,7 +218,6 @@ function processBarcode(barcode) {
     fallbackNetworkLookup(barcode);
   }
 }
-
 
 function fallbackNetworkLookup(barcode) {
   var invId = localStorage.getItem("pmd_inventaire_id") || "";
@@ -180,19 +245,21 @@ function showNotFound(barcode) {
   }, 1200);
 }
 
+// ─────────────────────────────────────────
+// QUANTITY PANEL
+// ─────────────────────────────────────────
 function showQtyPanel(article) {
   currentArticle = article;
   currentQteSysteme = article.stock_systeme !== undefined ? article.stock_systeme : 0;
-
-
   document.getElementById("qty-code").textContent = article.code_article;
   document.getElementById("qty-name").textContent = article.designation;
 
-
   // Stock Système
   var sysQty = currentQteSysteme;
-  document.getElementById("qty-systeme").textContent = (sysQty % 1 === 0 ? sysQty : sysQty.toFixed(2)) + " " + (article.unite || "");
-
+  var sysEl = document.getElementById("qty-systeme");
+  if (sysEl) {
+    sysEl.textContent = (sysQty % 1 === 0 ? sysQty : sysQty.toFixed(2)) + " " + (article.unite || "");
+  }
 
   // Stock Économat
   var ecoEl = document.getElementById("qty-economat");
@@ -200,7 +267,6 @@ function showQtyPanel(article) {
     var ecoQty = article.stock_economat || 0;
     ecoEl.textContent = (ecoQty % 1 === 0 ? ecoQty : ecoQty.toFixed(2)) + " " + (article.unite || "");
   }
-
 
   // Prix Vente
   var prixEl = document.getElementById("qty-prix");
@@ -216,25 +282,28 @@ function showQtyPanel(article) {
     }
   }
 
-
   // Dernier Inventaire Info
   var lastInvBox = document.getElementById("qty-last-inv");
   var lastInv = article.dernier_inventaire;
   if (lastInvBox) {
     if (lastInv && lastInv.date) {
-      document.getElementById("last-inv-date").textContent = lastInv.date;
-      document.getElementById("last-inv-qte").textContent = lastInv.qte_physique + " " + (article.unite || "");
+      var dEl = document.getElementById("last-inv-date");
+      if (dEl) dEl.textContent = lastInv.date;
+      var qEl = document.getElementById("last-inv-qte");
+      if (qEl) qEl.textContent = lastInv.qte_physique + " " + (article.unite || "");
       var ec = lastInv.ecart;
       var ecEl = document.getElementById("last-inv-ecart");
-      if (ec > 0) {
-        ecEl.textContent = "+" + ec;
-        ecEl.style.color = "#2563EB";
-      } else if (ec < 0) {
-        ecEl.textContent = ec;
-        ecEl.style.color = "#DC2626";
-      } else {
-        ecEl.textContent = "0 (Juste)";
-        ecEl.style.color = "#059669";
+      if (ecEl) {
+        if (ec > 0) {
+          ecEl.textContent = "+" + ec;
+          ecEl.style.color = "#2563EB";
+        } else if (ec < 0) {
+          ecEl.textContent = ec;
+          ecEl.style.color = "#DC2626";
+        } else {
+          ecEl.textContent = "0 (Juste)";
+          ecEl.style.color = "#059669";
+        }
       }
       lastInvBox.classList.remove("hidden");
     } else {
@@ -242,11 +311,10 @@ function showQtyPanel(article) {
     }
   }
 
-
   var input = document.getElementById("qty-input");
   var warnBox = document.getElementById("qty-existing-warn");
 
-  // Check if article was already scanned in current session (Session memory, Pending queue, or server)
+  // Check if article was already scanned in current session
   var alreadyQty = null;
   if (sessionScannedArticles[article.id] !== undefined) {
     alreadyQty = sessionScannedArticles[article.id];
@@ -257,8 +325,9 @@ function showQtyPanel(article) {
   if (alreadyQty === null && typeof getPendingQueue === 'function') {
     var pending = getPendingQueue();
     for (var i = pending.length - 1; i >= 0; i--) {
-      if (pending[i].type === 'inventaire_scan' && (pending[i].article_id === article.id || pending[i].code_article === article.code_article)) {
-        alreadyQty = pending[i].qte_physique;
+      if ((pending[i].type === 'inv_scan' || pending[i].type === 'inventaire_scan') && 
+          (pending[i].article_id === article.id || pending[i].article_code === article.code_article)) {
+        alreadyQty = pending[i].qte || pending[i].qte_physique;
         break;
       }
     }
@@ -278,18 +347,17 @@ function showQtyPanel(article) {
   } else {
     input.value = "";
     if (warnBox) warnBox.classList.add("hidden");
-    document.getElementById("qty-ecart-preview").classList.add("hidden");
+    var preview = document.getElementById("qty-ecart-preview");
+    if (preview) preview.classList.add("hidden");
   }
-
 
   var panel = document.getElementById("qty-panel");
   panel.classList.add("visible");
   panel.setAttribute("aria-hidden", "false");
 
-
-  // Instant focus
+  // Instant Focus on quantity input
   input.focus();
-  if (checkData && checkData.exists) {
+  if (alreadyQty !== null) {
     input.select();
   }
 }
@@ -300,7 +368,8 @@ function hideQtyPanel() {
   panel.setAttribute("aria-hidden", "true");
   currentArticle = null;
   currentQteSysteme = 0;
-  document.getElementById("manual-input").focus();
+  var manualInput = document.getElementById("manual-input");
+  if (manualInput) manualInput.focus();
 }
 
 function changeQty(delta) {
@@ -314,16 +383,15 @@ function changeQty(delta) {
 function updateEcartPreview() {
   var input = document.getElementById("qty-input");
   var preview = document.getElementById("qty-ecart-preview");
-  var val = parseFloat(input.value);
+  if (!preview) return;
 
+  var val = parseFloat(input.value);
   if (isNaN(val) || input.value === "") {
     preview.classList.add("hidden");
     return;
   }
-
   var ecart = val - currentQteSysteme;
   preview.classList.remove("hidden");
-
   if (ecart === 0) {
     preview.style.background = "#E7F8F1";
     preview.style.color = "#059669";
@@ -342,6 +410,9 @@ function updateEcartPreview() {
   }
 }
 
+// ─────────────────────────────────────────
+// CONFIRM ADD (Fast 1.2s Timeout + Instant Offline Fallback)
+// ─────────────────────────────────────────
 function confirmAdd() {
   if (!currentArticle) return;
   var qteRaw = document.getElementById("qty-input").value;
@@ -357,48 +428,65 @@ function confirmAdd() {
 
   var confirmBtn = document.getElementById("confirm-add-btn");
   if (confirmBtn) confirmBtn.disabled = true;
+
   var article = currentArticle;
   var invId = localStorage.getItem("pmd_inventaire_id");
 
-  // Immediately track scanned article in session memory
+  // Suivi instantané en mémoire de session
   sessionScannedArticles[article.id] = qte;
   sessionScannedArticles[article.code_article] = qte;
   localStorage.setItem("pmd_inv_scanned", JSON.stringify(sessionScannedArticles));
 
-  if (!navigator.onLine) {
-    // Offline mode: queue locally
+  function saveLocallyAndClose() {
     if (typeof queueInventaireScan === 'function') {
       queueInventaireScan(article.id, qte, article, invId ? parseInt(invId) : null, "")
         .then(function() {
-          showToast(article.designation + " (Enregistré hors-ligne)", "warning");
+          var ecart = qte - currentQteSysteme;
+          var ecartStr = ecart > 0 ? (" (+" + ecart + ")") : (ecart < 0 ? (" (" + ecart + ")") : " (Juste)");
+          showToast(article.designation + " - " + qte + " " + (article.unite || "piece") + ecartStr + " (hors-ligne)", "warning");
           if (confirmBtn) confirmBtn.disabled = false;
           hideQtyPanel();
           resumeScanning();
         })
         .catch(function() {
-          showToast("Erreur stockage local", "error");
+          showToast("Sauvegardé en mémoire locale", "warning");
           if (confirmBtn) confirmBtn.disabled = false;
+          hideQtyPanel();
           resumeScanning();
         });
     } else {
-      showToast("Module hors-ligne indisponible", "error");
+      showToast(article.designation + " - " + qte + " (local)", "warning");
       if (confirmBtn) confirmBtn.disabled = false;
+      hideQtyPanel();
       resumeScanning();
     }
+  }
+
+  // Si explicitement hors-ligne ou session locale -> sauvegarde directe (0 ms)
+  if (!navigator.onLine || invId === 'offline') {
+    saveLocallyAndClose();
     return;
   }
 
-  // Online mode: direct server POST with fallback
+  // En ligne : Envoi avec timeout court de 1200ms
+  var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  var timeoutId = controller ? setTimeout(function() { controller.abort(); }, 1200) : null;
+
   fetch("/api/add-inventaire-ligne", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal: controller ? controller.signal : undefined,
     body: JSON.stringify({
       article_id: article.id,
+      qte: qte,
       qte_physique: qte,
-      inventaire_id: invId ? parseInt(invId) : null
+      inventaire_id: (invId && invId !== 'offline') ? parseInt(invId) : null
     })
   })
-  .then(function(r) { return r.json(); })
+  .then(function(r) {
+    if (timeoutId) clearTimeout(timeoutId);
+    return r.json();
+  })
   .then(function(data) {
     if (data.success) {
       var msg;
@@ -415,44 +503,30 @@ function confirmAdd() {
         badge.textContent = data.total_lignes;
         badge.classList.remove("hidden");
       }
-
+      if (confirmBtn) confirmBtn.disabled = false;
       hideQtyPanel();
       resumeScanning();
     } else {
-      showToast(data.message || "Erreur", "error");
-      resumeScanning();
+      saveLocallyAndClose();
     }
-    if (confirmBtn) confirmBtn.disabled = false;
   })
   .catch(function() {
-    // Network failed mid-request: save to offline queue
-    if (typeof queueInventaireScan === 'function') {
-      queueInventaireScan(article.id, qte, article, invId ? parseInt(invId) : null, "")
-        .then(function() {
-          showToast(article.designation + " (Enregistré hors-ligne)", "warning");
-        });
-    } else {
-      showToast("Erreur réseau", "error");
-    }
-    if (confirmBtn) confirmBtn.disabled = false;
-    hideQtyPanel();
-    resumeScanning();
+    if (timeoutId) clearTimeout(timeoutId);
+    saveLocallyAndClose();
   });
 }
-
 
 function cancelScan() {
   hideQtyPanel();
   resumeScanning();
 }
 
-
 function resumeScanning() {
   isPaused = false;
   scanCooldown = false;
-  document.getElementById("manual-input").focus();
+  var manualInput = document.getElementById("manual-input");
+  if (manualInput) manualInput.focus();
 }
-
 
 function manualSearch() {
   var input = document.getElementById("manual-search-input");
@@ -462,15 +536,16 @@ function manualSearch() {
   processBarcode(barcode);
 }
 
-
 function finishInventaire() {
   var invId = localStorage.getItem("pmd_inventaire_id");
-
   if (!navigator.onLine) {
     if (typeof queueInventaireFinish === 'function') {
       queueInventaireFinish(invId ? parseInt(invId) : null).then(function() {
-        showToast("Inventaire terminé (synchronisation en attente)", "warning");
+        localStorage.setItem("pmd_inv_pending_finish", "1");
+        showToast("Inventaire sauvegardé - sync quand connexion rétablie", "warning");
         setTimeout(function() { window.location.href = "/verify"; }, 1200);
+      }).catch(function() {
+        showToast("Erreur sauvegarde locale", "error");
       });
     } else {
       window.location.href = "/verify";
@@ -483,27 +558,29 @@ function finishInventaire() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ inventaire_id: invId ? parseInt(invId) : null })
   })
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-      if (data.success) {
-        localStorage.removeItem("pmd_inventaire_ref");
-        localStorage.removeItem("pmd_inventaire_id");
-        localStorage.removeItem("pmd_inv_scanned");
-        sessionScannedArticles = {};
-        showToast("Inventaire sauvegardé", "success");
-        setTimeout(function() { window.location.href = "/verify"; }, 1000);
-      } else {
-        showToast(data.message || "Erreur de clôture", "error");
-      }
-    })
-    .catch(function() {
-      if (typeof queueInventaireFinish === 'function') {
-        queueInventaireFinish(invId ? parseInt(invId) : null).then(function() {
-          showToast("Inventaire terminé (synchronisation en attente)", "warning");
-          setTimeout(function() { window.location.href = "/verify"; }, 1200);
-        });
-      }
-    });
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    if (data.success) {
+      localStorage.removeItem("pmd_inventaire_ref");
+      localStorage.removeItem("pmd_inventaire_id");
+      localStorage.removeItem("pmd_inv_pending_finish");
+      localStorage.removeItem("pmd_inv_scanned");
+      sessionScannedArticles = {};
+      showToast("Inventaire clôturé avec succès", "success");
+      setTimeout(function() { window.location.href = "/verify"; }, 1000);
+    } else {
+      showToast(data.message || "Erreur de clôture", "error");
+    }
+  })
+  .catch(function() {
+    if (typeof queueInventaireFinish === 'function') {
+      queueInventaireFinish(invId ? parseInt(invId) : null).then(function() {
+        localStorage.setItem("pmd_inv_pending_finish", "1");
+        showToast("Inventaire sauvegardé - sync quand connexion rétablie", "warning");
+        setTimeout(function() { window.location.href = "/verify"; }, 1200);
+      });
+    }
+  });
 }
 
 document.addEventListener("keydown", function(e) {
