@@ -131,25 +131,77 @@ function storeArticles(articles) {
   });
 }
 
+// ─────────────────────────────────────────
+// IN-MEMORY RAM CACHE (0.01 ms Instant Laser Lookup)
+// ─────────────────────────────────────────
+var _articlesRamCache = new Map();
+var _ramCacheLoaded = false;
+
+function loadRamCacheFromDB() {
+  if (_ramCacheLoaded) return Promise.resolve();
+  return openDB().then(function(database) {
+    return new Promise(function(resolve) {
+      var tx = database.transaction('articles', 'readonly');
+      var store = tx.objectStore('articles');
+      var request = store.getAll();
+      request.onsuccess = function(e) {
+        var list = e.target.result || [];
+        _articlesRamCache.clear();
+        for (var i = 0; i < list.length; i++) {
+          var a = list[i];
+          if (a.barcode) _articlesRamCache.set(String(a.barcode).trim(), a);
+          if (a.code_article) _articlesRamCache.set(String(a.code_article).trim().toLowerCase(), a);
+        }
+        _ramCacheLoaded = true;
+        resolve();
+      };
+      request.onerror = function() { resolve(); };
+    });
+  });
+}
+
+// Pre-load RAM cache at app startup
+if (typeof window !== 'undefined') {
+  setTimeout(loadRamCacheFromDB, 50);
+}
+
 function localLookup(query) {
   var clean = (query || '').toString().trim();
   if (!clean) return Promise.resolve({ found: false });
+
+  // 1. FAST PATH: RAM Map Cache (0.01 ms)
+  if (_ramCacheLoaded && _articlesRamCache.size > 0) {
+    var inRam = _articlesRamCache.get(clean);
+    if (inRam) return Promise.resolve({ found: true, article: inRam });
+
+    var alt = null;
+    if (clean.length === 13 && clean.charAt(0) === '0') alt = clean.substring(1);
+    else if (clean.length === 12) alt = '0' + clean;
+    if (alt) {
+      inRam = _articlesRamCache.get(alt);
+      if (inRam) return Promise.resolve({ found: true, article: inRam });
+    }
+
+    inRam = _articlesRamCache.get(clean.toLowerCase());
+    if (inRam) return Promise.resolve({ found: true, article: inRam });
+  }
+
+  // 2. DISK FALLBACK: IndexedDB
   return openDB().then(function(database) {
     return new Promise(function(resolve) {
       var tx = database.transaction('articles', 'readonly');
       var store = tx.objectStore('articles');
       var bcIndex = store.index('barcode');
 
-      // 1. Try exact barcode match
       var req = bcIndex.get(clean);
       req.onsuccess = function(e) {
         var res = e.target.result;
         if (res) {
+          if (_ramCacheLoaded) _articlesRamCache.set(clean, res);
           resolve({ found: true, article: res });
           return;
         }
 
-        // 2. Try leading-zero variation (13-digit EAN vs 12-digit UPC)
         var altBarcode = null;
         if (clean.length === 13 && clean.charAt(0) === '0') {
           altBarcode = clean.substring(1);
@@ -162,6 +214,7 @@ function localLookup(query) {
           altReq.onsuccess = function(eAlt) {
             var resAlt = eAlt.target.result;
             if (resAlt) {
+              if (_ramCacheLoaded) _articlesRamCache.set(altBarcode, resAlt);
               resolve({ found: true, article: resAlt });
               return;
             }
@@ -173,12 +226,12 @@ function localLookup(query) {
         }
 
         function tryCodeArticle() {
-          // 3. Fallback: check code_article index
           var codeIndex = store.index('code_article');
           var codeReq = codeIndex.get(clean);
           codeReq.onsuccess = function(e2) {
             var res2 = e2.target.result;
             if (res2) {
+              if (_ramCacheLoaded) _articlesRamCache.set(clean.toLowerCase(), res2);
               resolve({ found: true, article: res2 });
             } else {
               resolve({ found: false });

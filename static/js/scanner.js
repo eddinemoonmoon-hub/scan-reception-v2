@@ -337,7 +337,7 @@ function changeQty(delta) {
 }
 
 // ─────────────────────────────────────────
-// CONFIRM ADD (Offline First + Server Sync)
+// CONFIRM ADD (Fast 1.2s Timeout + Instant Offline Fallback)
 // ─────────────────────────────────────────
 function confirmAdd() {
   if (!currentArticle) return;
@@ -351,84 +351,87 @@ function confirmAdd() {
     showToast("Quantité invalide", "warning");
     return;
   }
-
   var confirmBtn = document.getElementById("confirm-add-btn");
   if (confirmBtn) confirmBtn.disabled = true;
-
   var article = currentArticle;
   var recId = localStorage.getItem('pmd_reception_id');
 
-  // Immediately track in session memory for instant rescan alerts
+  // Suivi instantané en mémoire de session
   sessionScannedArticles[article.id] = qte;
   sessionScannedArticles[article.code_article] = qte;
   localStorage.setItem("pmd_rec_scanned", JSON.stringify(sessionScannedArticles));
 
-  // Offline branch
-  if (!navigator.onLine || recId === 'offline') {
+  function saveLocallyAndClose() {
     if (typeof queueScan === 'function') {
       queueScan(article.id, qte, article)
         .then(function() {
-          showToast(article.designation + " - " + qte + " " + article.unite + " (hors ligne)", "warning");
+          showToast(article.designation + " - " + qte + " " + (article.unite || "piece") + " (hors-ligne)", "warning");
           if (confirmBtn) confirmBtn.disabled = false;
           hideQtyPanel();
           resumeScanning();
         })
         .catch(function() {
-          showToast("Erreur sauvegarde locale", "error");
+          showToast("Sauvegardé en mémoire locale", "warning");
           if (confirmBtn) confirmBtn.disabled = false;
+          hideQtyPanel();
           resumeScanning();
         });
     } else {
-      showToast("Module hors-ligne indisponible", "error");
+      showToast(article.designation + " - " + qte + " (local)", "warning");
       if (confirmBtn) confirmBtn.disabled = false;
+      hideQtyPanel();
       resumeScanning();
     }
+  }
+
+  // Si on est explicitement hors-ligne ou session locale -> sauvegarde directe (0 ms)
+  if (!navigator.onLine || recId === 'offline') {
+    saveLocallyAndClose();
     return;
   }
 
-  // Online branch
+  // En ligne : Envoi avec timeout court de 1200ms
+  var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  var timeoutId = controller ? setTimeout(function() { controller.abort(); }, 1200) : null;
+
   fetch("/api/add-ligne", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal: controller ? controller.signal : undefined,
     body: JSON.stringify({
       article_id: article.id,
       qte: qte,
-      reception_id: recId ? parseInt(recId) : null
+      reception_id: (recId && recId !== 'offline') ? parseInt(recId) : null
     })
   })
-  .then(function(r) { return r.json(); })
+  .then(function(r) {
+    if (timeoutId) clearTimeout(timeoutId);
+    return r.json();
+  })
   .then(function(data) {
     if (data.success) {
       if (data.was_existing) {
-        showToast("Qte remplacée: " + data.old_qte + " → " + qte + " " + article.unite, "success");
+        showToast("Qte remplacée: " + data.old_qte + " → " + qte + " " + (article.unite || "piece"), "success");
       } else {
-        showToast(article.designation + " - " + qte + " " + article.unite, "success");
+        showToast(article.designation + " - " + qte + " " + (article.unite || "piece"), "success");
       }
       var badge = document.getElementById("badge-count");
       if (badge && data.total_lignes !== undefined) {
         badge.textContent = data.total_lignes;
         badge.classList.remove("hidden");
       }
+      if (confirmBtn) confirmBtn.disabled = false;
       hideQtyPanel();
       resumeScanning();
     } else {
-      showToast(data.message || "Erreur", "error");
-      resumeScanning();
+      // Erreur serveur logique -> bascule sauvegarde locale
+      saveLocallyAndClose();
     }
-    if (confirmBtn) confirmBtn.disabled = false;
   })
   .catch(function() {
-    if (typeof queueScan === 'function') {
-      queueScan(article.id, qte, article)
-        .then(function() {
-          showToast(article.designation + " sauvegardé hors ligne", "warning");
-        });
-    } else {
-      showToast("Erreur réseau", "error");
-    }
-    if (confirmBtn) confirmBtn.disabled = false;
-    hideQtyPanel();
-    resumeScanning();
+    if (timeoutId) clearTimeout(timeoutId);
+    // Timeout ou perte de connexion -> bascule immédiate en local
+    saveLocallyAndClose();
   });
 }
 

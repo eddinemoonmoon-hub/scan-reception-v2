@@ -1,18 +1,16 @@
-﻿// PMD Reception — Service Worker v12
-var CACHE_NAME = 'pmd-reception-v13';
+﻿// PMD Reception — Service Worker v16 (Ultra-Fast 0ms App Shell & Offline-First)
+var CACHE_NAME = 'pmd-reception-v16';
 var STATIC_ASSETS = [
   '/static/css/app.css',
   '/static/js/app.js',
-  '/static/js/db.js',
-  '/static/js/scanner.js',
   '/static/js/queue.js',
+  '/static/js/scanner.js',
   '/static/js/scanner-inv.js',
   '/static/js/scanner-eco.js',
   '/static/manifest.json',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png'
 ];
-
 var HTML_PAGES = [
   '/',
   '/scan',
@@ -69,28 +67,30 @@ self.addEventListener('fetch', function(event) {
     return;
   }
 
-  // HTML navigation pages - Network first, fall back to cached version
+  // HTML Navigation Pages — Instant Cache First with Background Update (0ms opening)
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request)
-        .then(function(response) {
-          var clone = response.clone();
-          caches.open(CACHE_NAME).then(function(cache) {
-            cache.put(event.request, clone);
-          });
+      caches.match(event.request).then(function(cached) {
+        var networkFetch = fetch(event.request).then(function(response) {
+          if (response && response.status === 200) {
+            var clone = response.clone();
+            caches.open(CACHE_NAME).then(function(cache) {
+              cache.put(event.request, clone);
+            });
+          }
           return response;
-        })
-        .catch(function() {
-          return caches.match(event.request).then(function(cached) {
-            if (cached) return cached;
-            return caches.match('/');
-          });
-        })
+        }).catch(function() {
+          return cached || caches.match('/');
+        });
+
+        // Return cached page immediately (0 ms); otherwise wait for network
+        return cached || networkFetch;
+      })
     );
     return;
   }
 
-  // Stale-while-revalidate for static assets (CSS, JS, Icons)
+  // Static assets — Stale-While-Revalidate
   event.respondWith(
     caches.open(CACHE_NAME).then(function(cache) {
       return cache.match(event.request).then(function(cached) {
