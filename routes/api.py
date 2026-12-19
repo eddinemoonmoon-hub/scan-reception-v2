@@ -14,11 +14,10 @@ def get_articles():
     """Return all active articles with stocks and prices for local cache on PDA - FAST version"""
     from models.stock_level import StockLevel
     from models.economat import EconomatStock
+    from models.inventaire import Inventaire, InventaireLigne
 
     articles = Article.query.filter_by(is_active=True).all()
     all_extras = ArticleBarcode.query.all()
-
-    from models.inventaire import Inventaire, InventaireLigne
 
     # Pre-fetch StockLevel (warehouse 20) and EconomatStock in 2 bulk queries
     stocks_wh20 = {sl.article_code: sl for sl in StockLevel.query.filter_by(warehouse_code='20').all()}
@@ -100,13 +99,12 @@ def lookup():
     """Lookup article by barcode - returns article, stock systeme, prix, economat and scan status in ONE fast trip"""
     from models.stock_level import StockLevel
     from models.economat import EconomatStock
-    from models.inventaire import InventaireLigne
+    from models.inventaire import Inventaire, InventaireLigne
 
     barcode = request.args.get('barcode', '').strip()
     if not barcode:
         return jsonify({'found': False, 'message': 'Code-barres vide'})
 
-    # Generate candidate variations (exact, without leading zero, with leading zero)
     candidates = [barcode]
     if len(barcode) == 13 and barcode.startswith('0'):
         candidates.append(barcode[1:])
@@ -115,18 +113,15 @@ def lookup():
 
     article = None
     for cand in candidates:
-        # 1. Search primary barcode
         article = Article.query.filter(Article.barcode == cand, Article.is_active == True).first()
         if article:
             break
-        # 2. Search extra barcodes
         extra = ArticleBarcode.query.filter(ArticleBarcode.barcode == cand).first()
         if extra:
             art = db.session.get(Article, extra.article_id)
             if art and art.is_active:
                 article = art
                 break
-        # 3. Fallback: search by code_article directly
         article = Article.query.filter(db.func.lower(Article.code_article) == cand.lower(), Article.is_active == True).first()
         if article:
             break
@@ -134,18 +129,13 @@ def lookup():
     if not article:
         return jsonify({'found': False, 'message': 'Article non trouve'})
 
-    # Fetch System Stock & Price (Warehouse 20)
     sl = StockLevel.query.filter_by(article_code=article.code_article, warehouse_code='20').first()
     stock_systeme = sl.quantity if sl and sl.quantity is not None else 0
     prix_vente = sl.price if sl and sl.price is not None else None
 
-    # Fetch Economat Stock
     es = EconomatStock.query.filter_by(article_id=article.id).first()
     stock_economat = es.quantity if es and es.quantity is not None else 0
 
-    from models.inventaire import Inventaire
-
-    # Check if already scanned in current inventaire session
     already_scanned = {'exists': False, 'qte_physique': 0}
     inv_id = session.get('inventaire_id') or request.args.get('inventaire_id', type=int)
     if inv_id:
@@ -158,7 +148,6 @@ def lookup():
                 'ecart': ligne.ecart
             }
 
-    # Fetch last completed inventory for this article
     last_ligne = InventaireLigne.query.join(Inventaire).filter(
         InventaireLigne.article_id == article.id,
         Inventaire.statut == 'terminee'
@@ -197,20 +186,20 @@ def lookup():
 def add_ligne():
     """Add scanned article to current session - with offline fallback support"""
     data = request.get_json() or {}
-    article_id  = data.get('article_id')
-    qte         = float(data.get('qte', 1))
+    article_id = data.get('article_id')
+    raw_qte = data.get('qte') if data.get('qte') is not None else data.get('qte_recue', 1)
+    try:
+        qte = float(raw_qte)
+    except (TypeError, ValueError):
+        qte = 1.0
 
-    # Check session first, fallback to reception_id in payload (for offline queue sync)
     rec_id = session.get('reception_id') or data.get('reception_id')
-
     if not rec_id:
         return jsonify({'success': False, 'message': 'Aucune reception active'})
-
     reception = db.session.get(Reception, rec_id)
     if not reception:
         return jsonify({'success': False, 'message': 'Reception introuvable'})
 
-    # Keep session synced
     session['reception_id'] = reception.id
     session['reception_ref'] = reception.reference
 
@@ -218,7 +207,6 @@ def add_ligne():
         reception_id=rec_id,
         article_id=article_id
     ).first()
-
     was_existing = existing is not None
     old_qte = existing.qte_recue if existing else 0
 
@@ -255,36 +243,28 @@ def add_ligne():
 
 @api.route('/check-ligne', methods=['GET'])
 def check_ligne():
-    """Check if article already exists in current reception"""
     article_id = request.args.get('article_id', type=int)
     rec_id = session.get('reception_id') or request.args.get('reception_id', type=int)
-
     if not rec_id or not article_id:
         return jsonify({'exists': False})
-
     ligne = ReceptionLigne.query.filter_by(
         reception_id=rec_id,
         article_id=article_id
     ).first()
-
     if ligne:
         return jsonify({
             'exists': True,
             'qte': ligne.qte_recue
         })
-
     return jsonify({'exists': False})
 
 
 @api.route('/start-reception', methods=['POST'])
 def start_reception():
-    """Start a new reception session"""
     data = request.get_json() or {}
     fournisseur_id = data.get('fournisseur_id')
     notes = data.get('notes', '')
-
     reference = Reception.generate_reference()
-
     reception = Reception(
         reference=reference,
         fournisseur_id=fournisseur_id if fournisseur_id else None,
@@ -294,10 +274,8 @@ def start_reception():
     )
     db.session.add(reception)
     db.session.commit()
-
     session['reception_id'] = reception.id
     session['reception_ref'] = reference
-
     return jsonify({
         'success': True,
         'reception_id': reception.id,
@@ -307,21 +285,16 @@ def start_reception():
 
 @api.route('/finish-reception', methods=['POST'])
 def finish_reception():
-    """Mark reception as finished - with offline fallback support"""
     data = request.get_json(silent=True) or {}
     rec_id = session.get('reception_id') or data.get('reception_id')
-
     if not rec_id:
         return jsonify({'success': False, 'message': 'Aucune reception active'})
-
     reception = db.session.get(Reception, rec_id)
     if reception:
         reception.statut = 'terminee'
         db.session.commit()
-
     session.pop('reception_id', None)
     session.pop('reception_ref', None)
-
     return jsonify({
         'success': True,
         'reference': reception.reference if reception else ''
@@ -330,16 +303,13 @@ def finish_reception():
 
 @api.route('/current-reception')
 def current_reception():
-    """Get current reception data"""
     rec_id = session.get('reception_id')
     if not rec_id:
         return jsonify({'active': False})
-
     reception = db.session.get(Reception, rec_id)
     if not reception:
         session.pop('reception_id', None)
         return jsonify({'active': False})
-
     lignes = []
     for l in reception.lignes:
         lignes.append({
@@ -349,7 +319,6 @@ def current_reception():
             'unite': l.article.unite,
             'qte_recue': l.qte_recue
         })
-
     return jsonify({
         'active': True,
         'reception_id': reception.id,
@@ -362,42 +331,31 @@ def current_reception():
 
 @api.route('/remove-ligne/<int:ligne_id>', methods=['DELETE'])
 def remove_ligne(ligne_id):
-    """Remove a ligne from current reception"""
     rec_id = session.get('reception_id')
     ligne = db.session.get(ReceptionLigne, ligne_id)
-
     if not ligne or ligne.reception_id != rec_id:
         return jsonify({'success': False, 'message': 'Ligne introuvable'})
-
     db.session.delete(ligne)
     db.session.commit()
-
     return jsonify({'success': True})
 
 
 # ─── STOCK LEVELS (from local TCPOS bridge) ─────────────
-
-
 @api.route('/stock-sync', methods=['POST'])
 def stock_sync():
-    """Receive bulk stock data from local bridge script"""
     import os
     from models.stock_level import StockLevel
-
     sync_key = request.headers.get('X-Sync-Key', '')
     expected_key = os.environ.get('SYNC_API_KEY', 'pmd-sync-2026-v2-staging')
     if sync_key != expected_key:
         return jsonify({'success': False, 'message': 'Unauthorized'}), 401
-
     data = request.get_json() or {}
     warehouse = data.get('warehouse', '20')
     stock_items = data.get('stock', [])
-
     if not stock_items:
         return jsonify({'success': False, 'message': 'No stock data'})
 
     existing = {sl.article_code: sl for sl in StockLevel.query.filter_by(warehouse_code=warehouse).all()}
-
     incoming = {}
     for item in stock_items:
         code = str(item.get('code', '')).strip()
@@ -407,19 +365,16 @@ def stock_sync():
             qty = float(item.get('qty', 0))
         except (TypeError, ValueError):
             continue
-
         price = item.get('price')
         try:
             price = float(price) if price is not None else None
         except (TypeError, ValueError):
             price = None
-
         incoming[code] = {'qty': qty, 'price': price}
 
     updated = 0
     new_items = []
     now = datetime.utcnow()
-
     for code, item_data in incoming.items():
         qty = item_data['qty']
         price = item_data['price']
@@ -439,27 +394,21 @@ def stock_sync():
 
     if new_items:
         db.session.bulk_save_objects(new_items)
-
     db.session.commit()
     return jsonify({'success': True, 'updated': updated, 'unique_codes': len(incoming)})
 
 
 @api.route('/stock-level', methods=['GET'])
 def stock_level():
-    """Get stock level for an article from local cache"""
     from models.stock_level import StockLevel
-
     article_code = request.args.get('article_code', '').strip()
     warehouse = request.args.get('warehouse', '20')
-
     if not article_code:
         return jsonify({'found': False})
-
     sl = StockLevel.query.filter_by(
         article_code=article_code,
         warehouse_code=warehouse
     ).first()
-
     if sl:
         return jsonify({
             'found': True,
@@ -467,24 +416,17 @@ def stock_level():
             'price': sl.price,
             'updated_at': sl.updated_at.strftime('%d/%m/%Y %H:%M') if sl.updated_at else None
         })
-
     return jsonify({'found': False, 'quantity': 0, 'price': None})
 
 
 # ─── INVENTAIRE / VERIFY ────────────────────────────────
-
-
 @api.route('/start-inventaire', methods=['POST'])
 def start_inventaire():
-    """Start a new inventaire session"""
     from models.inventaire import Inventaire
-
     data = request.get_json() or {}
     agent_name = (data.get('agent_name', '') or '').strip()
     notes = data.get('notes', '')
-
     reference = Inventaire.generate_reference()
-
     inv = Inventaire(
         reference=reference,
         warehouse_code='20',
@@ -495,10 +437,8 @@ def start_inventaire():
     )
     db.session.add(inv)
     db.session.commit()
-
     session['inventaire_id'] = inv.id
     session['inventaire_ref'] = reference
-
     return jsonify({
         'success': True,
         'inventaire_id': inv.id,
@@ -508,18 +448,14 @@ def start_inventaire():
 
 @api.route('/current-inventaire')
 def current_inventaire():
-    """Get current inventaire session"""
     from models.inventaire import Inventaire
-
     inv_id = session.get('inventaire_id')
     if not inv_id:
         return jsonify({'active': False})
-
     inv = db.session.get(Inventaire, inv_id)
     if not inv:
         session.pop('inventaire_id', None)
         return jsonify({'active': False})
-
     lignes = []
     for l in inv.lignes:
         lignes.append({
@@ -532,8 +468,6 @@ def current_inventaire():
             'ecart': l.ecart,
             'scanned_at': l.scanned_at.strftime('%H:%M') if l.scanned_at else None
         })
-
-
     return jsonify({
         'active': True,
         'id': inv.id,
@@ -548,28 +482,36 @@ def current_inventaire():
 
 @api.route('/add-inventaire-ligne', methods=['POST'])
 def add_inventaire_ligne():
-    """Add or REPLACE a comparison line in current inventaire - with offline fallback support"""
+    """Add or REPLACE a comparison line in current inventaire - SECURED OFFLINE + ONLINE"""
     from models.inventaire import Inventaire, InventaireLigne
     from models.stock_level import StockLevel
 
     data = request.get_json() or {}
     article_id = data.get('article_id')
+
+    # Lit indifféremment 'qte_physique', 'qte' ou 'qte_comptee' pour éliminer tout risque de 0 par défaut
+    raw_qte = data.get('qte_physique')
+    if raw_qte is None:
+        raw_qte = data.get('qte')
+    if raw_qte is None:
+        raw_qte = data.get('qte_comptee')
+
+    if raw_qte is None:
+        return jsonify({'success': False, 'message': 'Quantité manquante'})
+
     try:
-        qte_physique = float(data.get('qte_physique', 0))
+        qte_physique = float(raw_qte)
     except (TypeError, ValueError):
         return jsonify({'success': False, 'message': 'Quantite invalide'})
 
     # Check session first, fallback to inventaire_id in payload (for offline queue sync)
     inv_id = session.get('inventaire_id') or data.get('inventaire_id')
-
     if not inv_id:
         return jsonify({'success': False, 'message': 'Aucun inventaire actif'})
-
     inv = db.session.get(Inventaire, inv_id)
     if not inv:
         return jsonify({'success': False, 'message': 'Inventaire introuvable'})
 
-    # Keep session synced
     session['inventaire_id'] = inv.id
     session['inventaire_ref'] = inv.reference
 
@@ -588,7 +530,6 @@ def add_inventaire_ligne():
         inventaire_id=inv_id,
         article_id=article_id
     ).first()
-
     was_existing = existing is not None
     old_qte_physique = existing.qte_physique if existing else 0
 
@@ -621,20 +562,15 @@ def add_inventaire_ligne():
 
 @api.route('/check-inventaire-ligne', methods=['GET'])
 def check_inventaire_ligne():
-    """Check if article already scanned in current inventaire"""
     from models.inventaire import InventaireLigne
-
     article_id = request.args.get('article_id', type=int)
     inv_id = session.get('inventaire_id')
-
     if not inv_id or not article_id:
         return jsonify({'exists': False})
-
     ligne = InventaireLigne.query.filter_by(
         inventaire_id=inv_id,
         article_id=article_id
     ).first()
-
     if ligne:
         return jsonify({
             'exists': True,
@@ -642,28 +578,22 @@ def check_inventaire_ligne():
             'qte_systeme': ligne.qte_systeme,
             'ecart': ligne.ecart
         })
-
     return jsonify({'exists': False})
 
 
 @api.route('/finish-inventaire', methods=['POST'])
 def finish_inventaire():
-    """Finish current inventaire session - with offline fallback support"""
     from models.inventaire import Inventaire
-
     data = request.get_json(silent=True) or {}
     inv_id = session.get('inventaire_id') or data.get('inventaire_id')
     if not inv_id:
         return jsonify({'success': False, 'message': 'Aucun inventaire actif'})
-
     inv = db.session.get(Inventaire, inv_id)
     if inv:
         inv.statut = 'terminee'
         db.session.commit()
-
     session.pop('inventaire_id', None)
     session.pop('inventaire_ref', None)
-
     return jsonify({
         'success': True,
         'reference': inv.reference if inv else ''
@@ -671,14 +601,10 @@ def finish_inventaire():
 
 
 # ─── ARTICLES SYNC FROM TCPOS ───────────────────────────
-
-
 @api.route('/articles-sync', methods=['POST'])
 def articles_sync():
-    """Receive bulk articles from local bridge script (TCPOS sync) - Batched Commit"""
     import os
     from models.article_barcode import ArticleBarcode
-
     sync_key = request.headers.get('X-Sync-Key', '')
     expected_key = os.environ.get('SYNC_API_KEY', 'pmd-sync-2026-v2-staging')
     if sync_key != expected_key:
@@ -686,7 +612,6 @@ def articles_sync():
 
     data = request.get_json() or {}
     articles_data = data.get('articles', [])
-
     if not articles_data:
         return jsonify({'success': False, 'message': 'No articles data'})
 
@@ -698,34 +623,22 @@ def articles_sync():
     updated = 0
     new_barcodes = 0
     errors = []
-
     new_articles_batch = []
     new_extras_for_existing = []
     pending_extras_for_new = []
 
     for item in articles_data:
-        code = str(
-            item.get("code_article") or item.get("code") or ""
-        ).strip()
+        code = str(item.get("code_article") or item.get("code") or "").strip()
         desig = str(item.get("designation", "") or "").strip()
-        cat = (
-            str(item.get("categorie", "") or "Non classé").strip()
-            or "Non classé"
-        )
-
+        cat = str(item.get("categorie", "") or "Non classé").strip() or "Non classé"
         last_po_num = str(item.get("last_po_num", "") or "").strip() or None
         last_po_date = str(item.get("last_po_date", "") or "").strip() or None
         last_po_qty = item.get("last_po_qty")
         try:
-            last_po_qty = (
-                float(last_po_qty) if last_po_qty is not None else None
-            )
+            last_po_qty = float(last_po_qty) if last_po_qty is not None else None
         except (TypeError, ValueError):
             last_po_qty = None
-        last_po_supplier = (
-            str(item.get("last_po_supplier", "") or "").strip() or None
-        )
-
+        last_po_supplier = str(item.get("last_po_supplier", "") or "").strip() or None
         barcodes_list = item.get("barcodes", [])
 
         if not code or not desig:
@@ -736,12 +649,7 @@ def articles_sync():
             if art.id is None:
                 for bc in barcodes_list:
                     bc = str(bc).strip()
-                    if not bc:
-                        continue
-                    if (
-                        bc in existing_primary_barcodes
-                        or bc in existing_extra_barcodes
-                    ):
+                    if not bc or bc in existing_primary_barcodes or bc in existing_extra_barcodes:
                         continue
                     pending_extras_for_new.append((code, bc))
                     existing_extra_barcodes.add(bc)
@@ -766,29 +674,24 @@ def articles_sync():
                 if art.last_po_supplier != last_po_supplier:
                     art.last_po_supplier = last_po_supplier
                     changed = True
+
                 art_current_barcodes = set()
                 if art.barcode:
                     art_current_barcodes.add(art.barcode)
                 for eb in art.barcodes:
                     art_current_barcodes.add(eb.barcode)
+
                 for bc in barcodes_list:
                     bc = str(bc).strip()
-                    if not bc:
+                    if not bc or bc in art_current_barcodes or bc in existing_primary_barcodes or bc in existing_extra_barcodes:
                         continue
-                    if bc in art_current_barcodes:
-                        continue
-                    if bc in existing_primary_barcodes or bc in existing_extra_barcodes:
-                        continue
-                    # If article has no primary barcode, promote first available barcode
                     if not art.barcode:
                         art.barcode = bc
                         art_current_barcodes.add(bc)
                         existing_primary_barcodes.add(bc)
                         changed = True
                     else:
-                        new_extras_for_existing.append(
-                            ArticleBarcode(article_id=art.id, barcode=bc)
-                        )
+                        new_extras_for_existing.append(ArticleBarcode(article_id=art.id, barcode=bc))
                         existing_extra_barcodes.add(bc)
                     new_barcodes += 1
                 if changed:
@@ -798,9 +701,7 @@ def articles_sync():
             other_barcodes = []
             for bc in barcodes_list:
                 bc = str(bc).strip()
-                if not bc:
-                    continue
-                if bc in existing_primary_barcodes or bc in existing_extra_barcodes:
+                if not bc or bc in existing_primary_barcodes or bc in existing_extra_barcodes:
                     continue
                 if primary_barcode is None:
                     primary_barcode = bc
@@ -808,6 +709,7 @@ def articles_sync():
                 else:
                     other_barcodes.append(bc)
                     existing_extra_barcodes.add(bc)
+
             new_art = Article(
                 code_article=code,
                 designation=desig,
@@ -828,16 +730,13 @@ def articles_sync():
             created += 1
 
     db.session.commit()
-
     if new_articles_batch:
         for a in new_articles_batch:
             db.session.add(a)
         db.session.flush()
-
     if new_extras_for_existing:
         for eb in new_extras_for_existing:
             db.session.add(eb)
-
     if pending_extras_for_new:
         saved_new = {a.code_article: a for a in new_articles_batch}
         for code, bc in pending_extras_for_new:
@@ -845,7 +744,6 @@ def articles_sync():
             if art and art.id:
                 eb = ArticleBarcode(article_id=art.id, barcode=bc)
                 db.session.add(eb)
-
     db.session.commit()
 
     return jsonify({
@@ -858,21 +756,16 @@ def articles_sync():
 
 
 # ─── ECONOMAT API ──────────────────────────────────────────
-
-
 @api.route('/economat/start', methods=['POST'])
 def economat_start():
     from models.economat import EconomatDocument
-
     data = request.get_json() or {}
     agent_name = (data.get('agent_name', '') or '').strip()
     doc_type = data.get('doc_type', '')
-
     if not agent_name or doc_type not in ['entree', 'sortie']:
         return jsonify({'success': False, 'message': 'Parametres invalides'})
 
     reference = EconomatDocument.generate_reference(doc_type)
-
     doc = EconomatDocument(
         reference=reference,
         doc_type=doc_type,
@@ -882,11 +775,9 @@ def economat_start():
     )
     db.session.add(doc)
     db.session.commit()
-
     session['economat_id'] = doc.id
     session['economat_ref'] = reference
     session['economat_type'] = doc_type
-
     return jsonify({
         'success': True,
         'id': doc.id,
@@ -898,18 +789,15 @@ def economat_start():
 @api.route('/economat/current')
 def economat_current():
     from models.economat import EconomatDocument
-
     doc_id = session.get('economat_id')
     if not doc_id:
         return jsonify({'active': False})
-
     doc = db.session.get(EconomatDocument, doc_id)
     if not doc:
         session.pop('economat_id', None)
         session.pop('economat_ref', None)
         session.pop('economat_type', None)
         return jsonify({'active': False})
-
     lignes = []
     for l in doc.lignes:
         lignes.append({
@@ -919,7 +807,6 @@ def economat_current():
             'qte': l.qte,
             'scanned_at': l.scanned_at.strftime('%H:%M') if l.scanned_at else None
         })
-
     return jsonify({
         'active': True,
         'id': doc.id,
@@ -933,13 +820,10 @@ def economat_current():
 
 @api.route('/economat/stock')
 def economat_stock():
-    """Get stock economat for an article"""
     from models.economat import EconomatStock
-
     article_id = request.args.get('article_id', type=int)
     if not article_id:
         return jsonify({'found': False})
-
     es = EconomatStock.query.filter_by(article_id=article_id).first()
     return jsonify({
         'found': True,
@@ -949,26 +833,20 @@ def economat_stock():
 
 @api.route('/economat/check-ligne')
 def economat_check_ligne():
-    """Check if already scanned"""
     from models.economat import EconomatLigne
-
     article_id = request.args.get('article_id', type=int)
     doc_id = session.get('economat_id')
-
     if not doc_id or not article_id:
         return jsonify({'exists': False})
-
     ligne = EconomatLigne.query.filter_by(document_id=doc_id, article_id=article_id).first()
     if ligne:
         return jsonify({'exists': True, 'qte': ligne.qte})
-
     return jsonify({'exists': False})
 
 
 @api.route('/economat/add-ligne', methods=['POST'])
 def economat_add_ligne():
     from models.economat import EconomatDocument, EconomatLigne, EconomatStock
-
     data = request.get_json() or {}
     article_id = data.get('article_id')
     try:
@@ -976,13 +854,16 @@ def economat_add_ligne():
     except (TypeError, ValueError):
         return jsonify({'success': False, 'message': 'Quantite invalide'})
 
-    doc_id = session.get('economat_id')
+    doc_id = session.get('economat_id') or data.get('doc_id') or data.get('document_id')
     if not doc_id:
         return jsonify({'success': False, 'message': 'Aucun document actif'})
-
     doc = db.session.get(EconomatDocument, doc_id)
     if not doc:
         return jsonify({'success': False, 'message': 'Document introuvable'})
+
+    session['economat_id'] = doc.id
+    session['economat_ref'] = doc.reference
+    session['economat_type'] = doc.doc_type
 
     article = db.session.get(Article, article_id)
     if not article:
@@ -1014,7 +895,6 @@ def economat_add_ligne():
         db.session.add(ligne)
 
     db.session.commit()
-
     return jsonify({
         'success': True,
         'total_lignes': doc.total_lignes,
@@ -1025,17 +905,14 @@ def economat_add_ligne():
 
 @api.route('/economat/finish', methods=['POST'])
 def economat_finish():
-    """Finish doc and UPDATE STOCK"""
     from models.economat import EconomatDocument, EconomatStock
-
-    doc_id = session.get('economat_id')
+    data = request.get_json(silent=True) or {}
+    doc_id = session.get('economat_id') or data.get('doc_id') or data.get('document_id')
     if not doc_id:
         return jsonify({'success': False, 'message': 'Aucun document actif'})
-
     doc = db.session.get(EconomatDocument, doc_id)
     if not doc:
         return jsonify({'success': False, 'message': 'Document introuvable'})
-
     if doc.statut == 'terminee':
         return jsonify({'success': False, 'message': 'Deja termine'})
 
@@ -1044,21 +921,17 @@ def economat_finish():
         if not es:
             es = EconomatStock(article_id=ligne.article_id, quantity=0)
             db.session.add(es)
-
         if doc.doc_type == 'entree':
             es.quantity += ligne.qte
         elif doc.doc_type == 'sortie':
             es.quantity -= ligne.qte
-
         es.updated_at = datetime.utcnow()
 
     doc.statut = 'terminee'
     db.session.commit()
-
     session.pop('economat_id', None)
     session.pop('economat_ref', None)
     session.pop('economat_type', None)
-
     return jsonify({
         'success': True,
         'reference': doc.reference
@@ -1070,10 +943,8 @@ def economat_remove_ligne(ligne_id):
     from models.economat import EconomatDocument, EconomatLigne
     doc_id = session.get('economat_id')
     ligne = db.session.get(EconomatLigne, ligne_id)
-
     if not ligne or ligne.document_id != doc_id:
         return jsonify({'success': False, 'message': 'Ligne introuvable'})
-
     db.session.delete(ligne)
     db.session.commit()
     return jsonify({'success': True})

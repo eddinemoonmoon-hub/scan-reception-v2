@@ -77,6 +77,8 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/db.js?v=16"></script>
+<script src="/static/js/queue.js?v=16"></script>
 <script>
 function loadLog() {
   fetch('/api/economat/current')

@@ -1,6 +1,4 @@
-// PMD Reception — Offline Queue & Article Cache v2
-// Handles local article storage and pending scan queue
-
+// PMD Reception & Inventaire & Économat — Offline Queue & Article Cache v16
 var DB_NAME = 'pmd-reception-db';
 var DB_VERSION = 2;
 var db = null;
@@ -10,11 +8,8 @@ function openDB() {
   return new Promise(function(resolve, reject) {
     if (db) { resolve(db); return; }
     var request = indexedDB.open(DB_NAME, DB_VERSION);
-
     request.onupgradeneeded = function(e) {
       var database = e.target.result;
-
-      // Store for all articles (local lookup)
       if (database.objectStoreNames.contains('articles')) {
         database.deleteObjectStore('articles');
       }
@@ -22,7 +17,6 @@ function openDB() {
       articleStore.createIndex('barcode', 'barcode', { unique: false });
       articleStore.createIndex('code_article', 'code_article', { unique: false });
 
-      // Store for pending scans (offline queue)
       if (!database.objectStoreNames.contains('pending_scans')) {
         database.createObjectStore('pending_scans', {
           keyPath: 'id',
@@ -30,17 +24,14 @@ function openDB() {
         });
       }
 
-      // Store for metadata (last sync time etc)
       if (!database.objectStoreNames.contains('meta')) {
         database.createObjectStore('meta', { keyPath: 'key' });
       }
     };
-
     request.onsuccess = function(e) {
       db = e.target.result;
       resolve(db);
     };
-
     request.onerror = function(e) {
       reject(e.target.error);
     };
@@ -50,13 +41,11 @@ function openDB() {
 // ─────────────────────────────────────────
 // ARTICLE CACHE
 // ─────────────────────────────────────────
-
 function syncArticles() {
   if (!navigator.onLine) {
     console.log('[Queue] Offline - using existing article cache');
     return Promise.resolve();
   }
-
   return openDB().then(function() {
     console.log('[Queue] Syncing articles from server...');
     return fetch('/api/articles')
@@ -66,7 +55,6 @@ function syncArticles() {
           console.log('[Queue] Article sync failed - invalid server response');
           return;
         }
-
         return clearArticlesCache()
           .then(function() {
             return storeArticles(data.articles);
@@ -94,7 +82,6 @@ function clearArticlesCache() {
       var tx = database.transaction('articles', 'readwrite');
       var store = tx.objectStore('articles');
       var request = store.clear();
-
       request.onsuccess = function() { resolve(); };
       request.onerror = function(e) { reject(e.target.error); };
     });
@@ -106,13 +93,11 @@ function storeArticles(articles) {
     return new Promise(function(resolve, reject) {
       var tx = database.transaction('articles', 'readwrite');
       var store = tx.objectStore('articles');
-
       articles.forEach(function(a) {
         var key = (a.barcode ? String(a.barcode) : ('code_' + String(a.code_article))) + '_' + a.id;
         a.cache_key = key;
         store.put(a);
 
-        // Also index secondary barcodes for fast local lookup
         if (Array.isArray(a.barcodes)) {
           a.barcodes.forEach(function(extraBc) {
             if (extraBc && String(extraBc) !== String(a.barcode)) {
@@ -124,7 +109,6 @@ function storeArticles(articles) {
           });
         }
       });
-
       tx.oncomplete = function() { resolve(); };
       tx.onerror = function(e) { reject(e.target.error); };
     });
@@ -160,7 +144,6 @@ function loadRamCacheFromDB() {
   });
 }
 
-// Pre-load RAM cache at app startup
 if (typeof window !== 'undefined') {
   setTimeout(loadRamCacheFromDB, 50);
 }
@@ -177,6 +160,7 @@ function localLookup(query) {
     var alt = null;
     if (clean.length === 13 && clean.charAt(0) === '0') alt = clean.substring(1);
     else if (clean.length === 12) alt = '0' + clean;
+
     if (alt) {
       inRam = _articlesRamCache.get(alt);
       if (inRam) return Promise.resolve({ found: true, article: inRam });
@@ -192,8 +176,8 @@ function localLookup(query) {
       var tx = database.transaction('articles', 'readonly');
       var store = tx.objectStore('articles');
       var bcIndex = store.index('barcode');
-
       var req = bcIndex.get(clean);
+
       req.onsuccess = function(e) {
         var res = e.target.result;
         if (res) {
@@ -242,6 +226,7 @@ function localLookup(query) {
           };
         }
       };
+
       req.onerror = function() {
         resolve({ found: false });
       };
@@ -262,9 +247,8 @@ function getArticleCacheCount() {
 }
 
 // ─────────────────────────────────────────
-// PENDING SCAN QUEUE
+// PENDING SCAN QUEUE (Réception, Inventaire, Économat)
 // ─────────────────────────────────────────
-
 function queueScan(article_id, qte, article, reception_id) {
   var recId = reception_id || localStorage.getItem('pmd_reception_id');
   return openDB().then(function(database) {
@@ -288,7 +272,6 @@ function queueScan(article_id, qte, article, reception_id) {
   });
 }
 
-
 function queueFinish(reception_id) {
   var recId = reception_id || localStorage.getItem('pmd_reception_id');
   return openDB().then(function(database) {
@@ -307,7 +290,6 @@ function queueFinish(reception_id) {
   });
 }
 
-
 function queueInventaireScan(article_id, qte, article, inventaire_id, emplacement) {
   var invId = inventaire_id || localStorage.getItem('pmd_inventaire_id');
   return openDB().then(function(database) {
@@ -318,6 +300,7 @@ function queueInventaireScan(article_id, qte, article, inventaire_id, emplacemen
         type: 'inv_scan',
         article_id: article_id,
         qte: qte,
+        qte_physique: qte,
         inventaire_id: invId ? parseInt(invId) : null,
         emplacement: emplacement || '',
         article_designation: article ? article.designation : '',
@@ -331,7 +314,6 @@ function queueInventaireScan(article_id, qte, article, inventaire_id, emplacemen
     });
   });
 }
-
 
 function queueInventaireFinish(inventaire_id) {
   var invId = inventaire_id || localStorage.getItem('pmd_inventaire_id');
@@ -351,6 +333,46 @@ function queueInventaireFinish(inventaire_id) {
   });
 }
 
+function queueEconomatScan(article_id, qte, article, document_id) {
+  var docId = document_id || localStorage.getItem('pmd_economat_id');
+  return openDB().then(function(database) {
+    return new Promise(function(resolve, reject) {
+      var tx = database.transaction('pending_scans', 'readwrite');
+      var store = tx.objectStore('pending_scans');
+      var scan = {
+        type: 'eco_scan',
+        article_id: article_id,
+        qte: qte,
+        document_id: docId ? parseInt(docId) : null,
+        article_designation: article ? article.designation : '',
+        article_code: article ? article.code_article : '',
+        article_unite: article ? article.unite : 'piece',
+        timestamp: Date.now()
+      };
+      var request = store.add(scan);
+      request.onsuccess = function() { resolve(); };
+      request.onerror = function(e) { reject(e.target.error); };
+    });
+  });
+}
+
+function queueEconomatFinish(document_id) {
+  var docId = document_id || localStorage.getItem('pmd_economat_id');
+  return openDB().then(function(database) {
+    return new Promise(function(resolve, reject) {
+      var tx = database.transaction('pending_scans', 'readwrite');
+      var store = tx.objectStore('pending_scans');
+      var item = {
+        type: 'eco_finish',
+        document_id: docId ? parseInt(docId) : null,
+        timestamp: Date.now()
+      };
+      var request = store.add(item);
+      request.onsuccess = function() { resolve(); };
+      request.onerror = function(e) { reject(e.target.error); };
+    });
+  });
+}
 
 function getPendingScans() {
   return openDB().then(function(database) {
@@ -389,26 +411,23 @@ function getPendingCount() {
 }
 
 var isDraining = false;
-
-
 function drainQueue() {
   if (isDraining) return Promise.resolve();
-  
+
   return getPendingScans().then(function(items) {
     if (!items || items.length === 0) return;
-    
+
     isDraining = true;
     console.log('[Queue] Draining ' + items.length + ' pending items...');
-
     var chain = Promise.resolve();
     var synced = 0;
     var failed = 0;
     var finishedReception = false;
     var finishedInventaire = false;
+    var finishedEconomat = false;
 
     items.forEach(function(item) {
       chain = chain.then(function() {
-
         // Handle finish reception item
         if (item.type === 'finish') {
           return fetch('/api/finish-reception', {
@@ -428,9 +447,7 @@ function drainQueue() {
                 failed++;
               }
             })
-            .catch(function() {
-              failed++;
-            });
+            .catch(function() { failed++; });
         }
 
         // Handle finish inventaire item
@@ -452,12 +469,33 @@ function drainQueue() {
                 failed++;
               }
             })
-            .catch(function() {
-              failed++;
-            });
+            .catch(function() { failed++; });
         }
 
-        // Handle inventaire scan item
+        // Handle finish economat item
+        if (item.type === 'eco_finish') {
+          return fetch('/api/economat/finish', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ doc_id: item.document_id })
+          })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+              if (data.success) {
+                finishedEconomat = true;
+                localStorage.removeItem('pmd_economat_ref');
+                localStorage.removeItem('pmd_economat_id');
+                localStorage.removeItem('pmd_economat_type');
+                localStorage.removeItem('pmd_eco_pending_finish');
+                return removePendingScan(item.id);
+              } else {
+                failed++;
+              }
+            })
+            .catch(function() { failed++; });
+        }
+
+        // Handle inventaire scan item (Envoie qte ET qte_physique pour 100% de compatibilité)
         if (item.type === 'inv_scan') {
           return fetch('/api/add-inventaire-ligne', {
             method: 'POST',
@@ -465,6 +503,7 @@ function drainQueue() {
             body: JSON.stringify({
               article_id: item.article_id,
               qte: item.qte,
+              qte_physique: item.qte,
               inventaire_id: item.inventaire_id,
               emplacement: item.emplacement || ''
             })
@@ -484,9 +523,36 @@ function drainQueue() {
                 failed++;
               }
             })
-            .catch(function() {
-              failed++;
-            });
+            .catch(function() { failed++; });
+        }
+
+        // Handle economat scan item
+        if (item.type === 'eco_scan') {
+          return fetch('/api/economat/add-ligne', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              article_id: item.article_id,
+              qte: item.qte,
+              doc_id: item.document_id
+            })
+          })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+              if (data.success) {
+                synced++;
+                return removePendingScan(item.id).then(function() {
+                  var badge = document.getElementById('badge-count');
+                  if (badge && data.total_lignes !== undefined && data.total_lignes > 0) {
+                    badge.textContent = data.total_lignes;
+                    badge.classList.remove('hidden');
+                  }
+                });
+              } else {
+                failed++;
+              }
+            })
+            .catch(function() { failed++; });
         }
 
         // Handle reception scan item
@@ -514,28 +580,29 @@ function drainQueue() {
               failed++;
             }
           })
-          .catch(function() {
-            failed++;
-          });
-
+          .catch(function() { failed++; });
       });
     });
 
     return chain.then(function() {
       isDraining = false;
       if (synced > 0 && typeof showToast === 'function') {
-        showToast(synced + ' scan(s) synchronise(s)', 'success');
+        showToast(synced + ' scan(s) synchronisé(s)', 'success');
       }
       if (failed > 0 && typeof showToast === 'function') {
-        showToast(failed + ' element(s) en attente', 'warning');
+        showToast(failed + ' élément(s) en attente', 'warning');
       }
       if (finishedReception) {
-        if (typeof showToast === 'function') showToast('Reception terminee et synchronisee', 'success');
+        if (typeof showToast === 'function') showToast('Réception terminée et synchronisée', 'success');
         setTimeout(function() { window.location.href = '/'; }, 1200);
       }
       if (finishedInventaire) {
-        if (typeof showToast === 'function') showToast('Inventaire termine et synchronise', 'success');
+        if (typeof showToast === 'function') showToast('Inventaire terminé et synchronisé', 'success');
         setTimeout(function() { window.location.href = '/verify'; }, 1200);
+      }
+      if (finishedEconomat) {
+        if (typeof showToast === 'function') showToast('Économat terminé et synchronisé', 'success');
+        setTimeout(function() { window.location.href = '/economat'; }, 1200);
       }
     }).catch(function() {
       isDraining = false;
@@ -553,7 +620,6 @@ window.addEventListener('online', function() {
 // ─────────────────────────────────────────
 // META STORE HELPERS
 // ─────────────────────────────────────────
-
 function getMetaValue(key) {
   return openDB().then(function(database) {
     return new Promise(function(resolve) {
