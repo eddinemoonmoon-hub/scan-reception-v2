@@ -1,4 +1,4 @@
-// PMD Économat — Scanner JS (Honeywell EDA51/EDA52 with 0ms Offline & Auto-Scan & Live RAM Search)
+// PMD Économat — Scanner JS (Honeywell EDA51/EDA52 with 0ms Offline & Auto-Scan & Live RAM Search & Auto-Paste Detection)
 var currentArticle = null;
 var currentStockEconomat = 0;
 var currentDocType = 'entree';
@@ -126,7 +126,7 @@ function applySessionHeader(reference, type, agent) {
 }
 
 // ─────────────────────────────────────────
-// SCANNER SETUP
+// SCANNER & AUTO-PASTE SETUP
 // ─────────────────────────────────────────
 function setupScanner() {
   var manualInput = document.getElementById("manual-input");
@@ -172,19 +172,44 @@ function setupScanner() {
         if (barcode.length >= 2) processBarcode(barcode);
       }
     });
+
+    manualInput.addEventListener("paste", function(e) {
+      setTimeout(function() {
+        var barcode = manualInput.value.trim();
+        manualInput.value = "";
+        if (barcode.length >= 2) handlePastedOrAutoCode(barcode);
+      }, 30);
+    });
   }
 
-  // Live Manual Text / Barcode Search with Autocomplete Dropdown
+  // Live Manual Text / Barcode Search with Autocomplete Dropdown & Auto-Detect
   if (manualSearchInput) {
     manualSearchInput.addEventListener("input", function() {
       var val = manualSearchInput.value;
       if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
         var barcode = val.replace(/[\r\n]/g, "").trim();
-        manualSearchInput.value = "";
         clearManualSearch();
         if (barcode.length >= 2) processBarcode(barcode);
         return;
       }
+
+      var cleanVal = val.trim();
+
+      // AUTO-DETECT: Si c'est un code-barres numérique complet (7 à 14 chiffres)
+      if (/^\d{7,14}$/.test(cleanVal)) {
+        if (typeof localLookup === 'function') {
+          localLookup(cleanVal).then(function(res) {
+            if (res && res.found && res.article) {
+              clearManualSearch();
+              showQtyPanel(res.article);
+              return;
+            }
+            runLiveSearch(cleanVal);
+          });
+          return;
+        }
+      }
+
       runLiveSearch(val);
     });
 
@@ -196,7 +221,37 @@ function setupScanner() {
         clearManualSearch();
       }
     });
+
+    manualSearchInput.addEventListener("paste", function(e) {
+      var pastedText = "";
+      if (e.clipboardData && e.clipboardData.getData) {
+        pastedText = e.clipboardData.getData('text');
+      }
+      if (pastedText && pastedText.trim().length >= 2) {
+        e.preventDefault();
+        handlePastedOrAutoCode(pastedText.trim());
+      }
+    });
   }
+
+  // Global Paste Anywhere on Page (except when typing in Qty panel)
+  window.addEventListener("paste", function(e) {
+    var qtyPanel = document.getElementById("qty-panel");
+    if (qtyPanel && qtyPanel.classList.contains("visible")) return;
+
+    var pastedText = "";
+    if (e.clipboardData && e.clipboardData.getData) {
+      pastedText = e.clipboardData.getData('text');
+    } else if (window.clipboardData && window.clipboardData.getData) {
+      pastedText = window.clipboardData.getData('Text');
+    }
+
+    pastedText = (pastedText || "").trim();
+    if (pastedText.length >= 2) {
+      e.preventDefault();
+      handlePastedOrAutoCode(pastedText);
+    }
+  });
 
   // Click outside search box closes dropdown
   document.addEventListener("click", function(e) {
@@ -208,6 +263,38 @@ function setupScanner() {
       }
     }
   });
+}
+
+// ─────────────────────────────────────────
+// AUTO-DETECT BARCODE / CODE ARTICLE HANDLER
+// ─────────────────────────────────────────
+function handlePastedOrAutoCode(text) {
+  var clean = (text || '').trim();
+  if (clean.length < 2) return;
+
+  // 1. Essai de correspondance exacte immédiate en RAM (0 ms)
+  if (typeof localLookup === 'function') {
+    localLookup(clean).then(function(res) {
+      if (res && res.found && res.article) {
+        clearManualSearch();
+        showQtyPanel(res.article);
+      } else {
+        // 2. Si c'est un format de code-barres (chiffres), lancer le process normal
+        if (/^\d{6,16}$/.test(clean)) {
+          processBarcode(clean);
+        } else {
+          // 3. Sinon, c'est du texte de recherche (ex: nom d'article)
+          var searchInput = document.getElementById("manual-search-input");
+          if (searchInput) {
+            searchInput.value = clean;
+            runLiveSearch(clean);
+          }
+        }
+      }
+    });
+  } else {
+    processBarcode(clean);
+  }
 }
 
 // ─────────────────────────────────────────
