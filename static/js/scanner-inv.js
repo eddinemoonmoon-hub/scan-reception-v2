@@ -1,4 +1,4 @@
-// PMD Inventaire — Scanner JS (Honeywell EDA51/EDA52 with 0ms Offline & Auto-Scan Support)
+// PMD Inventaire — Scanner JS (Honeywell EDA51/EDA52 with 0ms Offline, Live RAM Search & Auto-Paste Detection)
 var currentArticle = null;
 var currentQteSysteme = 0;
 var isPaused = false;
@@ -6,6 +6,7 @@ var scanCooldown = false;
 var scanTimer = null;
 var isOffline = false;
 var sessionScannedArticles = {};
+var searchDebounceTimer = null;
 
 window.addEventListener("DOMContentLoaded", function() {
   var saved = localStorage.getItem("pmd_inv_scanned");
@@ -30,20 +31,17 @@ window.addEventListener("DOMContentLoaded", function() {
 function setupOfflineDetection() {
   isOffline = !navigator.onLine;
   updateOfflineBanner(isOffline);
-
   window.addEventListener('online', function() {
     isOffline = false;
     updateOfflineBanner(false);
     showToast('Connexion rétablie', 'success');
     if (typeof drainQueue === 'function') drainQueue();
   });
-
   window.addEventListener('offline', function() {
     isOffline = true;
     updateOfflineBanner(true);
     showToast('Hors ligne - scans inventaire sauvegardés localement', 'warning');
   });
-
   if (typeof getPendingCount === 'function') {
     getPendingCount().then(function(count) {
       if (count > 0 && navigator.onLine && typeof drainQueue === 'function') {
@@ -51,7 +49,6 @@ function setupOfflineDetection() {
         drainQueue();
       }
     });
-
     setInterval(function() {
       if (navigator.onLine && typeof drainQueue === 'function') {
         getPendingCount().then(function(count) {
@@ -116,7 +113,7 @@ function loadSessionInfo() {
 }
 
 // ─────────────────────────────────────────
-// SCANNER SETUP
+// SCANNER & AUTO-PASTE SETUP
 // ─────────────────────────────────────────
 function setupScanner() {
   var manualInput = document.getElementById("manual-input");
@@ -161,38 +158,252 @@ function setupScanner() {
         if (barcode.length >= 2) processBarcode(barcode);
       }
     });
+
+    manualInput.addEventListener("paste", function(e) {
+      setTimeout(function() {
+        var barcode = manualInput.value.trim();
+        manualInput.value = "";
+        if (barcode.length >= 2) handlePastedOrAutoCode(barcode);
+      }, 30);
+    });
   }
 
-  // Manual search input handlers
+  // Live Manual Text / Barcode Search with Autocomplete Dropdown & Auto-Detect
   if (manualSearchInput) {
     manualSearchInput.addEventListener("input", function() {
       var val = manualSearchInput.value;
       if (val.indexOf("\n") !== -1 || val.indexOf("\r") !== -1) {
         var barcode = val.replace(/[\r\n]/g, "").trim();
-        manualSearchInput.value = "";
+        clearManualSearch();
         if (barcode.length >= 2) processBarcode(barcode);
         return;
       }
-      clearTimeout(scanTimer);
-      scanTimer = setTimeout(function() {
-        var barcode = manualSearchInput.value.trim();
-        if (barcode.length >= 2) {
-          manualSearchInput.value = "";
-          processBarcode(barcode);
+
+      var cleanVal = val.trim();
+
+      // AUTO-DETECT: Si c'est un code-barres numérique complet (7 à 14 chiffres)
+      if (/^\d{7,14}$/.test(cleanVal)) {
+        if (typeof localLookup === 'function') {
+          localLookup(cleanVal).then(function(res) {
+            if (res && res.found && res.article) {
+              clearManualSearch();
+              showQtyPanel(res.article);
+              return;
+            }
+            runLiveSearch(cleanVal);
+          });
+          return;
         }
-      }, 100);
+      }
+
+      runLiveSearch(val);
     });
 
     manualSearchInput.addEventListener("keydown", function(e) {
       if (e.key === "Enter" || e.keyCode === 13) {
         e.preventDefault();
-        clearTimeout(scanTimer);
-        var barcode = manualSearchInput.value.trim();
-        manualSearchInput.value = "";
-        if (barcode.length >= 2) processBarcode(barcode);
+        manualSearchSubmit();
+      } else if (e.key === "Escape" || e.keyCode === 27) {
+        clearManualSearch();
+      }
+    });
+
+    manualSearchInput.addEventListener("paste", function(e) {
+      var pastedText = "";
+      if (e.clipboardData && e.clipboardData.getData) {
+        pastedText = e.clipboardData.getData('text');
+      }
+      if (pastedText && pastedText.trim().length >= 2) {
+        e.preventDefault();
+        handlePastedOrAutoCode(pastedText.trim());
       }
     });
   }
+
+  // Global Paste Anywhere on Page (except inside Qty input)
+  window.addEventListener("paste", function(e) {
+    var qtyPanel = document.getElementById("qty-panel");
+    if (qtyPanel && qtyPanel.classList.contains("visible")) return;
+
+    var pastedText = "";
+    if (e.clipboardData && e.clipboardData.getData) {
+      pastedText = e.clipboardData.getData('text');
+    } else if (window.clipboardData && window.clipboardData.getData) {
+      pastedText = window.clipboardData.getData('Text');
+    }
+
+    pastedText = (pastedText || "").trim();
+    if (pastedText.length >= 2) {
+      e.preventDefault();
+      handlePastedOrAutoCode(pastedText);
+    }
+  });
+
+  // Click outside search box closes dropdown
+  document.addEventListener("click", function(e) {
+    var manualWrap = document.querySelector(".pda-manual-wrap");
+    var box = document.getElementById("search-results-box");
+    if (box && !box.classList.contains("hidden")) {
+      if (manualWrap && !manualWrap.contains(e.target)) {
+        box.classList.add("hidden");
+      }
+    }
+  });
+}
+
+// ─────────────────────────────────────────
+// AUTO-DETECT BARCODE / CODE ARTICLE HANDLER
+// ─────────────────────────────────────────
+function handlePastedOrAutoCode(text) {
+  var clean = (text || '').trim();
+  if (clean.length < 2) return;
+
+  // 1. Essai de correspondance exacte immédiate en RAM (0 ms)
+  if (typeof localLookup === 'function') {
+    localLookup(clean).then(function(res) {
+      if (res && res.found && res.article) {
+        clearManualSearch();
+        showQtyPanel(res.article);
+      } else {
+        // 2. Si c'est un format de code-barres (chiffres), lancer le process normal
+        if (/^\d{6,16}$/.test(clean)) {
+          processBarcode(clean);
+        } else {
+          // 3. Sinon, c'est du texte de recherche (ex: nom d'article)
+          var searchInput = document.getElementById("manual-search-input");
+          if (searchInput) {
+            searchInput.value = clean;
+            runLiveSearch(clean);
+          }
+        }
+      }
+    });
+  } else {
+    processBarcode(clean);
+  }
+}
+
+// ─────────────────────────────────────────
+// LIVE SEARCH ENGINE (0 ms RAM Lookup & Render)
+// ─────────────────────────────────────────
+function runLiveSearch(query) {
+  clearTimeout(searchDebounceTimer);
+  var clearBtn = document.getElementById("btn-clear-search");
+  var box = document.getElementById("search-results-box");
+
+  var q = (query || "").trim();
+  if (!q || q.length < 2) {
+    if (box) box.classList.add("hidden");
+    if (clearBtn) clearBtn.classList.add("hidden");
+    return;
+  }
+
+  if (clearBtn) clearBtn.classList.remove("hidden");
+
+  searchDebounceTimer = setTimeout(function() {
+    if (typeof searchArticles === 'function') {
+      searchArticles(q, 20).then(function(results) {
+        renderSearchResults(results);
+      });
+    }
+  }, 100);
+}
+
+function renderSearchResults(articles) {
+  var box = document.getElementById("search-results-box");
+  var list = document.getElementById("search-results-list");
+  var countEl = document.getElementById("search-count");
+  if (!box || !list) return;
+
+  if (!articles || articles.length === 0) {
+    list.innerHTML = '<div style="padding:16px;text-align:center;color:#94A3B8;font-size:13px;">Aucun article trouvé</div>';
+    if (countEl) countEl.textContent = '0 article trouvé';
+    box.classList.remove("hidden");
+    return;
+  }
+
+  if (countEl) countEl.textContent = articles.length + ' article(s) trouvé(s)';
+
+  var html = '';
+  articles.forEach(function(art, idx) {
+    var stockSys = art.stock_systeme !== undefined ? art.stock_systeme : 0;
+    var stockSysStr = stockSys % 1 === 0 ? stockSys : stockSys.toFixed(2);
+    html += '<div class="search-result-item" data-index="' + idx + '" style="padding:10px 14px;border-bottom:1px solid #F1F5F9;cursor:pointer;display:flex;flex-direction:column;gap:3px;-webkit-tap-highlight-color:rgba(255,107,0,0.1);">';
+    html += '  <div style="font-weight:600;font-size:14px;color:#0F172A;line-height:1.3;">' + escapeHtml(art.designation || '') + '</div>';
+    html += '  <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#64748B;">';
+    html += '    <span>Code: <strong style="color:#0F172A;">' + escapeHtml(art.code_article || '') + '</strong>' + (art.barcode ? (' | BC: ' + escapeHtml(art.barcode)) : '') + '</span>';
+    html += '    <span style="background:#EFF6FF;color:#2563EB;padding:2px 6px;border-radius:4px;font-weight:600;">Stock Sys: ' + stockSysStr + ' ' + escapeHtml(art.unite || 'piece') + '</span>';
+    html += '  </div>';
+    html += '</div>';
+  });
+
+  list.innerHTML = html;
+  box.classList.remove("hidden");
+
+  var items = list.querySelectorAll(".search-result-item");
+  items.forEach(function(el) {
+    el.addEventListener("click", function() {
+      var idx = parseInt(el.getAttribute("data-index"));
+      var selected = articles[idx];
+      if (selected) {
+        selectArticleFromSearch(selected);
+      }
+    });
+  });
+}
+
+function selectArticleFromSearch(article) {
+  clearManualSearch();
+  showQtyPanel(article);
+}
+
+function clearManualSearch() {
+  var input = document.getElementById("manual-search-input");
+  var box = document.getElementById("search-results-box");
+  var clearBtn = document.getElementById("btn-clear-search");
+  if (input) input.value = "";
+  if (box) box.classList.add("hidden");
+  if (clearBtn) clearBtn.classList.add("hidden");
+  var manualInput = document.getElementById("manual-input");
+  if (manualInput && (!document.getElementById("qty-panel") || !document.getElementById("qty-panel").classList.contains("visible"))) {
+    manualInput.focus();
+  }
+}
+
+function manualSearchSubmit() {
+  var input = document.getElementById("manual-search-input");
+  var val = input ? input.value.trim() : "";
+  if (!val) { showToast("Entrez un nom, code ou code-barres", "warning"); return; }
+  
+  if (typeof localLookup === 'function') {
+    localLookup(val).then(function(res) {
+      if (res && res.found && res.article) {
+        clearManualSearch();
+        showQtyPanel(res.article);
+      } else {
+        if (typeof searchArticles === 'function') {
+          searchArticles(val, 20).then(function(results) {
+            if (results && results.length === 1) {
+              selectArticleFromSearch(results[0]);
+            } else {
+              renderSearchResults(results);
+            }
+          });
+        }
+      }
+    });
+  } else {
+    processBarcode(val);
+  }
+}
+
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 // ─────────────────────────────────────────
@@ -203,7 +414,6 @@ function processBarcode(barcode) {
   isPaused = true;
   scanCooldown = true;
 
-  // 1. Try Instant Local IndexedDB lookup (0 ms offline)
   if (typeof localLookup === 'function') {
     localLookup(barcode).then(function(result) {
       if (result && result.found && result.article) {
@@ -253,7 +463,7 @@ function showQtyPanel(article) {
   currentQteSysteme = article.stock_systeme !== undefined ? article.stock_systeme : 0;
   document.getElementById("qty-code").textContent = article.code_article;
   document.getElementById("qty-name").textContent = article.designation;
-
+  
   // Stock Système
   var sysQty = currentQteSysteme;
   var sysEl = document.getElementById("qty-systeme");
@@ -354,8 +564,6 @@ function showQtyPanel(article) {
   var panel = document.getElementById("qty-panel");
   panel.classList.add("visible");
   panel.setAttribute("aria-hidden", "false");
-
-  // Instant Focus on quantity input
   input.focus();
   if (alreadyQty !== null) {
     input.select();
@@ -384,7 +592,6 @@ function updateEcartPreview() {
   var input = document.getElementById("qty-input");
   var preview = document.getElementById("qty-ecart-preview");
   if (!preview) return;
-
   var val = parseFloat(input.value);
   if (isNaN(val) || input.value === "") {
     preview.classList.add("hidden");
@@ -432,7 +639,6 @@ function confirmAdd() {
   var article = currentArticle;
   var invId = localStorage.getItem("pmd_inventaire_id");
 
-  // Suivi instantané en mémoire de session
   sessionScannedArticles[article.id] = qte;
   sessionScannedArticles[article.code_article] = qte;
   localStorage.setItem("pmd_inv_scanned", JSON.stringify(sessionScannedArticles));
@@ -462,13 +668,11 @@ function confirmAdd() {
     }
   }
 
-  // Si explicitement hors-ligne ou session locale -> sauvegarde directe (0 ms)
   if (!navigator.onLine || invId === 'offline') {
     saveLocallyAndClose();
     return;
   }
 
-  // En ligne : Envoi avec timeout court de 1200ms
   var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   var timeoutId = controller ? setTimeout(function() { controller.abort(); }, 1200) : null;
 
@@ -497,7 +701,6 @@ function confirmAdd() {
       }
       var type = data.ecart === 0 ? "success" : "warning";
       showToast(msg, type);
-
       var badge = document.getElementById("badge-count");
       if (badge && data.total_lignes !== undefined) {
         badge.textContent = data.total_lignes;
@@ -526,14 +729,6 @@ function resumeScanning() {
   scanCooldown = false;
   var manualInput = document.getElementById("manual-input");
   if (manualInput) manualInput.focus();
-}
-
-function manualSearch() {
-  var input = document.getElementById("manual-search-input");
-  var barcode = input.value.trim();
-  if (!barcode) { showToast("Entrez un code-barres", "warning"); return; }
-  input.value = "";
-  processBarcode(barcode);
 }
 
 function finishInventaire() {
