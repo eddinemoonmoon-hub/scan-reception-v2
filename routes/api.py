@@ -948,3 +948,149 @@ def economat_remove_ligne(ligne_id):
     db.session.delete(ligne)
     db.session.commit()
     return jsonify({'success': True})
+
+# ─── BALISAGE API ──────────────────────────────────────────
+@api.route('/balisage/start', methods=['POST'])
+def balisage_start():
+    from models.balisage import BalisageDocument
+    data = request.get_json() or {}
+    agent_name = (data.get('agent_name', '') or '').strip()
+    notes = (data.get('notes', '') or '').strip()
+    
+    reference = BalisageDocument.generate_reference()
+    doc = BalisageDocument(
+        reference=reference,
+        agent_name=agent_name if agent_name else None,
+        notes=notes if notes else None,
+        date_document=datetime.utcnow().date(),
+        statut='en_cours'
+    )
+    db.session.add(doc)
+    db.session.commit()
+    session['balisage_id'] = doc.id
+    session['balisage_ref'] = reference
+    return jsonify({
+        'success': True,
+        'id': doc.id,
+        'reference': reference
+    })
+
+@api.route('/balisage/current')
+def balisage_current():
+    from models.balisage import BalisageDocument
+    doc_id = session.get('balisage_id')
+    if not doc_id:
+        return jsonify({'active': False})
+    doc = db.session.get(BalisageDocument, doc_id)
+    if not doc or doc.statut == 'terminee':
+        session.pop('balisage_id', None)
+        session.pop('balisage_ref', None)
+        return jsonify({'active': False})
+    
+    lignes = []
+    for l in doc.lignes:
+        lignes.append({
+            'id': l.id,
+            'article_id': l.article_id,
+            'code_article': l.article.code_article,
+            'designation': l.article.designation,
+            'qte': l.qte,
+            'scanned_at': l.scanned_at.strftime('%H:%M') if l.scanned_at else None
+        })
+    return jsonify({
+        'active': True,
+        'id': doc.id,
+        'balisage_id': doc.id,
+        'reference': doc.reference,
+        'agent_name': doc.agent_name,
+        'total_lignes': len(lignes),
+        'total_etiquettes': doc.total_etiquettes,
+        'lignes': lignes
+    })
+
+@api.route('/balisage/check-ligne')
+def balisage_check_ligne():
+    from models.balisage import BalisageLigne
+    article_id = request.args.get('article_id', type=int)
+    doc_id = session.get('balisage_id')
+    if not doc_id or not article_id:
+        return jsonify({'exists': False})
+    ligne = BalisageLigne.query.filter_by(document_id=doc_id, article_id=article_id).first()
+    if ligne:
+        return jsonify({'exists': True, 'qte': ligne.qte})
+    return jsonify({'exists': False})
+
+@api.route('/balisage/add-ligne', methods=['POST'])
+def balisage_add_ligne():
+    from models.balisage import BalisageDocument, BalisageLigne
+    data = request.get_json() or {}
+    article_id = data.get('article_id')
+    raw_qte = data.get('qte', 1)
+    try:
+        qte = max(1.0, float(raw_qte))
+    except (TypeError, ValueError):
+        qte = 1.0
+    
+    doc_id = session.get('balisage_id') or data.get('doc_id') or data.get('balisage_id')
+    if not doc_id:
+        return jsonify({'success': False, 'message': 'Aucun document actif'})
+    
+    doc = db.session.get(BalisageDocument, doc_id)
+    if not doc:
+        return jsonify({'success': False, 'message': 'Document introuvable'})
+    
+    session['balisage_id'] = doc.id
+    session['balisage_ref'] = doc.reference
+    
+    article = db.session.get(Article, article_id)
+    if not article:
+        return jsonify({'success': False, 'message': 'Article introuvable'})
+    
+    existing = BalisageLigne.query.filter_by(document_id=doc_id, article_id=article_id).first()
+    was_existing = existing is not None
+    old_qte = existing.qte if existing else 0
+    
+    if existing:
+        existing.qte = qte
+    else:
+        ligne = BalisageLigne(document_id=doc_id, article_id=article_id, qte=qte)
+        db.session.add(ligne)
+    
+    db.session.commit()
+    return jsonify({
+        'success': True,
+        'total_lignes': doc.total_lignes,
+        'total_etiquettes': doc.total_etiquettes,
+        'was_existing': was_existing,
+        'old_qte': old_qte
+    })
+
+@api.route('/balisage/finish', methods=['POST'])
+def balisage_finish():
+    from models.balisage import BalisageDocument
+    data = request.get_json(silent=True) or {}
+    doc_id = session.get('balisage_id') or data.get('doc_id') or data.get('balisage_id')
+    if not doc_id:
+        return jsonify({'success': False, 'message': 'Aucun document actif'})
+    doc = db.session.get(BalisageDocument, doc_id)
+    if doc:
+        doc.statut = 'terminee'
+        db.session.commit()
+    session.pop('balisage_id', None)
+    session.pop('balisage_ref', None)
+    return jsonify({
+        'success': True,
+        'reference': doc.reference if doc else '',
+        'id': doc.id if doc else None
+    })
+
+@api.route('/balisage/remove-ligne/<int:ligne_id>', methods=['DELETE'])
+def balisage_remove_ligne(ligne_id):
+    from models.balisage import BalisageLigne
+    doc_id = session.get('balisage_id')
+    ligne = db.session.get(BalisageLigne, ligne_id)
+    if not ligne or (doc_id and ligne.document_id != doc_id):
+        return jsonify({'success': False, 'message': 'Ligne introuvable'})
+    db.session.delete(ligne)
+    db.session.commit()
+    return jsonify({'success': True})
