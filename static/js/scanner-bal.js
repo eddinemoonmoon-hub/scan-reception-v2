@@ -1,18 +1,19 @@
-﻿/* PMD Stock - Scanner Balisage (RAM Engine 0ms, Autocomplete, Barcode & Paste detection) */
+﻿/* PMD Stock - Scanner Balisage (RAM Engine 0ms, Autocomplete Dropdown, Barcode & Paste detection) */
 
-var activeDocument = null;
+var currentDoc = null;
 var currentArticle = null;
 var articlesCache = [];
-var isSearching = false;
+var isProcessing = false;
 
 window.addEventListener('DOMContentLoaded', function() {
-  initBalisageSession();
+  initSession();
   initArticlesCache();
-  initScannerInput();
-  initPasteHandler();
+  initHardwareLaser();
+  initSearchInput();
+  initPasteHandlers();
 });
 
-function initBalisageSession() {
+function initSession() {
   fetch('/api/balisage/current')
     .then(function(r) { return r.json(); })
     .then(function(data) {
@@ -20,21 +21,29 @@ function initBalisageSession() {
         window.location.href = '/balisage';
         return;
       }
-      activeDocument = data;
-      document.getElementById('session-ref').textContent = data.reference;
-      document.getElementById('log-count').textContent = data.total_lignes || 0;
+      currentDoc = data;
+      document.getElementById('header-ref').textContent = data.reference + (data.agent_name ? ' (' + data.agent_name + ')' : '');
+      updateBadgeCount(data.total_lignes || 0);
     })
     .catch(function() {
-      showToast('Mode hors-ligne actif', 'warning');
+      showToast('Mode hors-ligne', 'warning');
     });
+}
+
+function updateBadgeCount(count) {
+  var b = document.getElementById('badge-count');
+  if (count > 0) {
+    b.textContent = count;
+    b.classList.remove('hidden');
+  } else {
+    b.classList.add('hidden');
+  }
 }
 
 function initArticlesCache() {
   var cached = localStorage.getItem('pmd_articles_cache');
   if (cached) {
-    try {
-      articlesCache = JSON.parse(cached);
-    } catch(e) {}
+    try { articlesCache = JSON.parse(cached); } catch(e){}
   }
   fetch('/api/articles')
     .then(function(r) { return r.json(); })
@@ -47,9 +56,43 @@ function initArticlesCache() {
     .catch(function(){});
 }
 
-function initScannerInput() {
-  var input = document.getElementById('barcode-input');
-  var clearBtn = document.getElementById('clear-btn');
+function initHardwareLaser() {
+  var laserInput = document.getElementById('manual-input');
+  if (!laserInput) return;
+
+  function keepFocus() {
+    var searchInput = document.getElementById('manual-search-input');
+    var qtyInput = document.getElementById('qty-input');
+    var activeEl = document.activeElement;
+    if (activeEl !== searchInput && activeEl !== qtyInput) {
+      laserInput.focus();
+    }
+  }
+
+  document.addEventListener('click', function(e) {
+    var isSearch = e.target.closest('#manual-search-input') || e.target.closest('#search-results-box');
+    var isQty = e.target.closest('#qty-panel');
+    if (!isSearch && !isQty) {
+      setTimeout(keepFocus, 100);
+    }
+  });
+
+  laserInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      var code = laserInput.value.trim();
+      laserInput.value = '';
+      if (code) {
+        handleArticleLookup(code);
+      }
+    }
+  });
+}
+
+function initSearchInput() {
+  var input = document.getElementById('manual-search-input');
+  var clearBtn = document.getElementById('btn-clear-search');
+  if (!input) return;
 
   input.addEventListener('input', function() {
     var val = input.value.trim();
@@ -57,19 +100,20 @@ function initScannerInput() {
       clearBtn.classList.remove('hidden');
     } else {
       clearBtn.classList.add('hidden');
-      hideDropdown();
+      hideSearchResults();
     }
 
-    // Auto-détection code-barres numérique laser (7 à 14 chiffres)
+    // Détection automatique code-barres numérique laser (7 à 14 chiffres)
     if (/^\d{7,14}$/.test(val)) {
-      handleExactLookup(val);
+      hideSearchResults();
+      handleArticleLookup(val);
       return;
     }
 
     if (val.length >= 2) {
-      performLiveSearch(val);
+      searchArticlesInRAM(val);
     } else {
-      hideDropdown();
+      hideSearchResults();
     }
   });
 
@@ -78,40 +122,44 @@ function initScannerInput() {
       e.preventDefault();
       var val = input.value.trim();
       if (!val) return;
-      hideDropdown();
-      handleExactLookup(val);
+      hideSearchResults();
+      handleArticleLookup(val);
     }
   });
 }
 
-function initPasteHandler() {
-  var input = document.getElementById('barcode-input');
-  input.addEventListener('paste', function(e) {
+function initPasteHandlers() {
+  var searchInput = document.getElementById('manual-search-input');
+  var laserInput = document.getElementById('manual-input');
+
+  function onPaste(e) {
     setTimeout(function() {
-      var val = input.value.trim();
+      var val = (e.target.value || '').trim();
       if (val) {
-        hideDropdown();
-        handleExactLookup(val);
+        hideSearchResults();
+        handleArticleLookup(val);
       }
     }, 10);
-  });
+  }
+
+  if (searchInput) searchInput.addEventListener('paste', onPaste);
+  if (laserInput) laserInput.addEventListener('paste', onPaste);
 }
 
-function clearInput() {
-  var input = document.getElementById('barcode-input');
+function clearManualSearch() {
+  var input = document.getElementById('manual-search-input');
   input.value = '';
-  document.getElementById('clear-btn').classList.add('hidden');
-  hideDropdown();
+  document.getElementById('btn-clear-search').classList.add('hidden');
+  hideSearchResults();
   input.focus();
 }
 
-function hideDropdown() {
-  var dd = document.getElementById('search-results-dropdown');
-  dd.classList.add('hidden');
-  dd.innerHTML = '';
+function hideSearchResults() {
+  var box = document.getElementById('search-results-box');
+  if (box) box.classList.add('hidden');
 }
 
-function performLiveSearch(query) {
+function searchArticlesInRAM(query) {
   if (!articlesCache || articlesCache.length === 0) return;
   var qLower = query.toLowerCase();
   var tokens = qLower.split(' ').filter(function(t) { return t.length > 0; });
@@ -125,65 +173,72 @@ function performLiveSearch(query) {
     var code = (a.code_article || '').toLowerCase();
     var bc = (a.barcode || '').toLowerCase();
 
-    var allTokensMatch = true;
+    var allMatch = true;
     for (var k = 0; k < tokens.length; k++) {
       var tok = tokens[k];
       if (desig.indexOf(tok) === -1 && code.indexOf(tok) === -1 && bc.indexOf(tok) === -1) {
-        allTokensMatch = false;
+        allMatch = false;
         break;
       }
     }
 
-    if (allTokensMatch && !seenIds[a.id]) {
+    if (allMatch && !seenIds[a.id]) {
       seenIds[a.id] = true;
       matches.push(a);
-      if (matches.length >= 8) break;
+      if (matches.length >= 10) break;
     }
   }
 
-  renderDropdown(matches);
+  renderSearchResults(matches);
 }
 
-function renderDropdown(items) {
-  var dd = document.getElementById('search-results-dropdown');
+function renderSearchResults(items) {
+  var box = document.getElementById('search-results-box');
+  var countEl = document.getElementById('search-count');
+  var listEl = document.getElementById('search-results-list');
+
   if (items.length === 0) {
-    dd.classList.add('hidden');
-    dd.innerHTML = '';
+    box.classList.add('hidden');
     return;
   }
 
+  countEl.textContent = items.length + ' article(s) trouvé(s)';
   var html = '';
+
   for (var i = 0; i < items.length; i++) {
     var it = items[i];
-    html += '<div class="dropdown-item" onclick="selectDropdownArticle(' + it.id + ')">' +
-      '<div class="dropdown-desig">' + it.designation + '</div>' +
-      '<div class="dropdown-meta">Code: ' + it.code_article + (it.prix_vente ? ' • ' + it.prix_vente + ' DH' : '') + '</div>' +
+    html += '<div onclick="selectSearchResult(' + it.id + ')" style="padding:10px 14px;border-bottom:1px solid #F1F5F9;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">' +
+      '<div>' +
+        '<div style="font-weight:600;font-size:14px;color:#1E293B;">' + it.designation + '</div>' +
+        '<div style="font-size:12px;color:#64748B;margin-top:2px;">Code: ' + it.code_article + (it.prix_vente ? ' • ' + it.prix_vente + ' DH' : '') + '</div>' +
+      '</div>' +
+      '<div style="color:#7C3AED;font-weight:700;font-size:13px;">Sélectionner &rarr;</div>' +
     '</div>';
   }
 
-  dd.innerHTML = html;
-  dd.classList.remove('hidden');
+  listEl.innerHTML = html;
+  box.classList.remove('hidden');
 }
 
-function selectDropdownArticle(articleId) {
-  hideDropdown();
+function selectSearchResult(articleId) {
+  hideSearchResults();
   var art = articlesCache.find(function(a) { return a.id === articleId; });
   if (art) {
     displayArticle(art);
   }
 }
 
-function handleManualSearch() {
-  var val = document.getElementById('barcode-input').value.trim();
+function manualSearchSubmit() {
+  var val = document.getElementById('manual-search-input').value.trim();
   if (val) {
-    hideDropdown();
-    handleExactLookup(val);
+    hideSearchResults();
+    handleArticleLookup(val);
   }
 }
 
-function handleExactLookup(code) {
-  if (isSearching) return;
-  isSearching = true;
+function handleArticleLookup(code) {
+  if (isProcessing) return;
+  isProcessing = true;
 
   // 1. Recherche instantanée en RAM
   if (articlesCache && articlesCache.length > 0) {
@@ -192,7 +247,7 @@ function handleExactLookup(code) {
     });
     if (match) {
       displayArticle(match);
-      isSearching = false;
+      isProcessing = false;
       return;
     }
   }
@@ -201,17 +256,16 @@ function handleExactLookup(code) {
   fetch('/api/lookup?barcode=' + encodeURIComponent(code))
     .then(function(r) { return r.json(); })
     .then(function(data) {
-      isSearching = false;
+      isProcessing = false;
       if (data.found && data.article) {
         displayArticle(data.article);
       } else {
-        showToast('Article introuvable', 'error');
-        playAudioError();
+        showNotFound(code);
       }
     })
     .catch(function() {
-      isSearching = false;
-      showToast('Article non trouvé (hors-ligne)', 'error');
+      isProcessing = false;
+      showNotFound(code);
     });
 }
 
@@ -219,21 +273,32 @@ function displayArticle(art) {
   currentArticle = art;
   playAudioBeep();
 
-  document.getElementById('welcome-state').classList.add('hidden');
-  document.getElementById('article-card').classList.remove('hidden');
-  document.getElementById('qty-panel').classList.remove('hidden');
+  document.getElementById('state-notfound').classList.add('hidden');
+  var foundCard = document.getElementById('state-found');
+  foundCard.classList.remove('hidden');
+  document.getElementById('found-code').textContent = art.code_article;
+  document.getElementById('found-name').textContent = art.designation;
 
-  document.getElementById('art-code').textContent = art.code_article;
-  document.getElementById('art-desig').textContent = art.designation;
-  document.getElementById('art-unit').textContent = (art.unite || 'PIÈCE').toUpperCase();
-  document.getElementById('art-prix').textContent = art.prix_vente ? art.prix_vente + ' DH' : '-- DH';
-  document.getElementById('art-stock').textContent = (art.stock_systeme !== undefined && art.stock_systeme !== null) ? art.stock_systeme : '--';
+  // Quantité Panel
+  var qtyPanel = document.getElementById('qty-panel');
+  qtyPanel.classList.add('active');
+  qtyPanel.removeAttribute('aria-hidden');
 
-  // Vérifier si déjà scanné dans cette session
+  document.getElementById('qty-code').textContent = art.code_article;
+  document.getElementById('qty-name').textContent = art.designation;
+  document.getElementById('qty-prix').textContent = art.prix_vente ? art.prix_vente + ' DH' : '-';
+  document.getElementById('qty-stock').textContent = (art.stock_systeme !== undefined && art.stock_systeme !== null) ? art.stock_systeme : '-';
+
+  // Vérifier si déjà scanné
+  var warnBox = document.getElementById('qty-existing-warn');
+  warnBox.classList.add('hidden');
+
   fetch('/api/balisage/check-ligne?article_id=' + art.id)
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (data.exists && data.qte) {
+        document.getElementById('qty-existing-value').textContent = data.qte;
+        warnBox.classList.remove('hidden');
         document.getElementById('qty-input').value = data.qte;
       } else {
         document.getElementById('qty-input').value = 1;
@@ -248,25 +313,41 @@ function displayArticle(art) {
   qtyInput.select();
 }
 
-function adjustQty(delta) {
+function showNotFound(code) {
+  playAudioError();
+  document.getElementById('state-found').classList.add('hidden');
+  document.getElementById('qty-panel').classList.remove('active');
+  var notFoundCard = document.getElementById('state-notfound');
+  notFoundCard.classList.remove('hidden');
+  document.getElementById('notfound-barcode').textContent = code;
+  showToast('Article non trouvé: ' + code, 'error');
+}
+
+function changeQty(delta) {
   var input = document.getElementById('qty-input');
   var val = parseInt(input.value) || 1;
   val = Math.max(1, val + delta);
   input.value = val;
 }
 
-function setQty(val) {
-  document.getElementById('qty-input').value = val;
+function cancelScan() {
+  currentArticle = null;
+  document.getElementById('state-found').classList.add('hidden');
+  document.getElementById('state-notfound').classList.add('hidden');
+  var qtyPanel = document.getElementById('qty-panel');
+  qtyPanel.classList.remove('active');
+  qtyPanel.setAttribute('aria-hidden', 'true');
+  clearManualSearch();
 }
 
-function confirmBalisageLigne() {
+function confirmAdd() {
   if (!currentArticle) return;
   var qte = parseInt(document.getElementById('qty-input').value) || 1;
 
   var payload = {
     article_id: currentArticle.id,
     qte: qte,
-    doc_id: activeDocument ? activeDocument.id : null
+    doc_id: currentDoc ? currentDoc.id : null
   };
 
   fetch('/api/balisage/add-ligne', {
@@ -278,24 +359,32 @@ function confirmBalisageLigne() {
   .then(function(res) {
     if (res.success) {
       showToast(qte + ' étiquette(s) ajoutée(s)', 'success');
-      document.getElementById('log-count').textContent = res.total_lignes;
-      resetScanner();
+      updateBadgeCount(res.total_lignes);
+      cancelScan();
     } else {
       showToast(res.message || 'Erreur enregistrement', 'error');
     }
   })
   .catch(function() {
-    showToast('Enregistré dans la file d\'attente', 'warning');
-    resetScanner();
+    showToast('Enregistré (hors-ligne)', 'warning');
+    cancelScan();
   });
 }
 
-function resetScanner() {
-  currentArticle = null;
-  document.getElementById('article-card').classList.add('hidden');
-  document.getElementById('qty-panel').classList.add('hidden');
-  document.getElementById('welcome-state').classList.remove('hidden');
-  clearInput();
+function finishBalisage() {
+  if (!confirm('Clôturer cette session de balisage ?')) return;
+  fetch('/api/balisage/finish', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ doc_id: currentDoc ? currentDoc.id : null })
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(res) {
+    if (res.success) {
+      showToast('Session terminée', 'success');
+      window.location.href = '/balisage';
+    }
+  });
 }
 
 function playAudioBeep() {
