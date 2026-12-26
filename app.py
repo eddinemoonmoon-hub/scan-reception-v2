@@ -3,7 +3,6 @@ from config import Config
 from extensions import db, login_manager
 import os
 
-
 def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
@@ -25,6 +24,7 @@ def create_app():
     from routes.api import api
     from routes.verify import verify
     from routes.economat import economat
+    from routes.balisage import balisage
 
     app.register_blueprint(main)
     app.register_blueprint(scan)
@@ -32,6 +32,7 @@ def create_app():
     app.register_blueprint(api)
     app.register_blueprint(verify)
     app.register_blueprint(economat)
+    app.register_blueprint(balisage)
 
     @app.route('/manifest.json')
     def manifest():
@@ -72,11 +73,11 @@ def create_app():
         from models.stock_level import StockLevel
         from models.inventaire import Inventaire, InventaireLigne
         from models.economat import EconomatStock, EconomatDocument, EconomatLigne
+        from models.balisage import BalisageDocument, BalisageLigne
         db.create_all()
         seed_admin()
 
     return app
-
 
 def seed_admin():
     from models.user import User
@@ -91,9 +92,7 @@ def seed_admin():
         db.session.add(admin)
         db.session.commit()
 
-
 app = create_app()
-
 
 if __name__ == '__main__':
     host = os.environ.get('FLASK_RUN_HOST', '0.0.0.0')
@@ -101,10 +100,12 @@ if __name__ == '__main__':
     debug = os.environ.get('FLASK_DEBUG', 'false').lower() == 'true'
     ssl_cert = os.environ.get('SSL_CERT_PATH')
     ssl_key = os.environ.get('SSL_KEY_PATH')
+
     if ssl_cert and ssl_key:
         ssl_context = (ssl_cert, ssl_key)
     elif debug:
         ssl_context = 'adhoc'
     else:
         ssl_context = None
+
     app.run(host=host, port=port, debug=debug, ssl_context=ssl_context)

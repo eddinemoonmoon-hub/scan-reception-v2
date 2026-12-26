@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Scan Balisage - PMD{% endblock %}
+{% block body_class %}scanner-page{% endblock %}
+{% block body %}
+<div class="scanner-shell">
+  <div class="scanner-topbar">
+    <a href="/balisage" class="topbar-btn" title="Retour">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M19 12H5M12 19l-7-7 7-7" stroke="#1E293B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </a>
+    <div class="topbar-info">
+      <span class="topbar-badge" style="background:#EDE9FE;color:#7C3AED;">BALISAGE</span>
+      <span class="topbar-ref" id="session-ref">...</span>
+    </div>
+    <div class="topbar-actions">
+      <button class="topbar-btn sync-btn" id="sync-btn" onclick="syncQueueNow()" title="File d'attente">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="sync-count hidden" id="sync-count">0</span>
+      </button>
+      <a href="/balisage/log" class="topbar-btn log-badge-btn" title="Historique session">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" stroke="#1E293B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="log-count" id="log-count">0</span>
+      </a>
+    </div>
+  </div>
+
+  <div class="scan-input-card">
+    <div class="input-row" style="position:relative;">
+      <div class="input-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M3 7V5a2 2 0 012-2h2M17 3h2a2 2 0 012 2v2M21 17v2a2 2 0 01-2 2h-2M7 21H5a2 2 0 01-2-2v-2M7 12h10" stroke="#7C3AED" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <input type="text" id="barcode-input" class="barcode-input" placeholder="Scanner ou chercher article..." autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text" autofocus>
+      <button class="clear-btn hidden" id="clear-btn" onclick="clearInput()">&#x2715;</button>
+      <button class="search-submit-btn" id="search-btn" onclick="handleManualSearch()">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="8" stroke="white" stroke-width="2"/><path d="M21 21l-4.35-4.35" stroke="white" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <div id="search-results-dropdown" class="search-dropdown hidden"></div>
+    </div>
+  </div>
+
+  <div class="scan-body">
+    <div id="welcome-state" class="empty-state">
+      <div class="empty-icon" style="background:#EDE9FE;">
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none"><path d="M7 7h10M7 12h10M7 17h10M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z" stroke="#7C3AED" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </div>
+      <div class="empty-title">Prêt pour le Balisage</div>
+      <div class="empty-sub">Scannez le code-barres d'un produit pour ajouter son étiquette</div>
+    </div>
+
+    <div id="article-card" class="article-card hidden">
+      <div class="art-header">
+        <div class="art-code" id="art-code">--</div>
+        <div class="art-badge" id="art-unit">PIÈCE</div>
+      </div>
+      <div class="art-desig" id="art-desig">--</div>
+      
+      <div class="art-stock-grid" style="grid-template-columns: 1fr 1fr; margin-top: 10px;">
+        <div class="stock-item">
+          <div class="stock-lbl">PRIX VENTE</div>
+          <div class="stock-val" id="art-prix" style="color:#7C3AED;">-- DH</div>
+        </div>
+        <div class="stock-item">
+          <div class="stock-lbl">STOCK RAYON</div>
+          <div class="stock-val" id="art-stock">--</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="qty-panel" class="qty-panel hidden">
+      <div class="qty-panel-title">Nombre d'étiquettes à imprimer :</div>
+      <div class="qty-control">
+        <button class="qty-btn" onclick="adjustQty(-1)">&#x2212;</button>
+        <input type="number" id="qty-input" class="qty-input" value="1" min="1" step="1">
+        <button class="qty-btn" onclick="adjustQty(1)">+</button>
+      </div>
+      <div class="qty-quick-row">
+        <button class="quick-qty-btn" onclick="setQty(1)">1</button>
+        <button class="quick-qty-btn" onclick="setQty(2)">2</button>
+        <button class="quick-qty-btn" onclick="setQty(3)">3</button>
+        <button class="quick-qty-btn" onclick="setQty(5)">5</button>
+        <button class="quick-qty-btn" onclick="setQty(10)">10</button>
+      </div>
+      <button class="btn-primary btn-full" style="background:#7C3AED;" onclick="confirmBalisageLigne()">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M5 13l4 4L19 7" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Valider l'étiquette
+      </button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/queue.js"></script>
+<script src="/static/js/scanner-bal.js"></script>
+{% endblock %}

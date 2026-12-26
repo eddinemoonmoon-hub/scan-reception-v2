@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Articles Balisage - PMD{% endblock %}
+{% block body_class %}app-page{% endblock %}
+{% block body %}
+<div class="app-shell">
+  <header class="app-header">
+    <div class="header-left">
+      <a href="/balisage/scan" class="header-btn" style="margin-right:8px;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M19 12H5M12 19l-7-7 7-7" stroke="#1E293B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+      <div>
+        <div class="app-title" id="log-ref">Session Balisage</div>
+        <div class="app-subtitle" id="log-stats">0 articles scannés</div>
+      </div>
+    </div>
+    <a id="export-excel-btn" href="#" class="header-btn" style="color:#7C3AED;" title="Télécharger Excel">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" stroke="#7C3AED" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </a>
+  </header>
+
+  <main class="app-main">
+    <div id="lignes-list" style="display:flex;flex-direction:column;gap:8px;">
+      <!-- Lignes chargées dynamiquement -->
+    </div>
+
+    <div style="margin-top:20px;display:flex;flex-direction:column;gap:10px;">
+      <a id="big-export-btn" href="#" class="btn-secondary btn-full" style="background:#EDE9FE;color:#7C3AED;border-color:#DDD6FE;text-decoration:none;display:flex;align-items:center;justify-content:center;gap:8px;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" stroke="#7C3AED" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Exporter Excel (.xlsx)
+      </a>
+      <button class="btn-primary btn-full" style="background:#7C3AED;" onclick="finishSession()">
+        Clôturer la session
+      </button>
+    </div>
+  </main>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+var currentDocId = null;
+
+window.addEventListener('DOMContentLoaded', loadLog);
+
+function loadLog() {
+  fetch('/api/balisage/current')
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (!data.active) {
+        window.location.href = '/balisage';
+        return;
+      }
+      currentDocId = data.id;
+      document.getElementById('log-ref').textContent = data.reference;
+      document.getElementById('log-stats').textContent = data.total_lignes + ' articles (' + data.total_etiquettes + ' étiquettes)';
+      document.getElementById('export-excel-btn').href = '/balisage/export/' + data.id;
+      document.getElementById('big-export-btn').href = '/balisage/export/' + data.id;
+
+      var container = document.getElementById('lignes-list');
+      container.innerHTML = '';
+
+      if (!data.lignes || data.lignes.length === 0) {
+        container.innerHTML = '<div style="text-align:center;padding:30px;color:#94A3B8;">Aucun article scanné.</div>';
+        return;
+      }
+
+      data.lignes.slice().reverse().forEach(function(l) {
+        var card = document.createElement('div');
+        card.className = 'card';
+        card.style.padding = '12px';
+        card.style.display = 'flex';
+        card.style.alignItems = 'center';
+        card.style.justifyContent = 'space-between';
+
+        card.innerHTML = 
+          '<div>' +
+            '<div style="font-weight:600;font-size:14px;color:#1E293B;">' + l.designation + '</div>' +
+            '<div style="font-size:12px;color:#64748B;">Code: ' + l.code_article + (l.scanned_at ? ' • ' + l.scanned_at : '') + '</div>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:12px;">' +
+            '<span style="background:#EDE9FE;color:#7C3AED;font-weight:700;padding:4px 10px;border-radius:20px;font-size:13px;">' + l.qte + ' étq.</span>' +
+            '<button onclick="removeLigne(' + l.id + ')" style="background:none;border:none;color:#EF4444;cursor:pointer;padding:4px;">' +
+              '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+            '</button>' +
+          '</div>';
+
+        container.appendChild(card);
+      });
+    });
+}
+
+function removeLigne(id) {
+  if (!confirm('Supprimer cet article de la session ?')) return;
+  fetch('/api/balisage/remove-ligne/' + id, { method: 'DELETE' })
+    .then(function(r) { return r.json(); })
+    .then(function(res) {
+      if (res.success) {
+        showToast('Article supprimé', 'info');
+        loadLog();
+      }
+    });
+}
+
+function finishSession() {
+  if (!confirm('Voulez-vous clôturer cette session de balisage ?')) return;
+  fetch('/api/balisage/finish', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ doc_id: currentDocId })
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(res) {
+    if (res.success) {
+      showToast('Session terminée', 'success');
+      window.location.href = '/balisage';
+    }
+  });
+}
+</script>
+{% endblock %}
