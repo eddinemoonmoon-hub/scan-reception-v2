@@ -1,10 +1,11 @@
 ﻿{% extends "base.html" %}
+
 {% block title %}Scanner{% endblock %}
+
 {% block body_class %}app-page scan-page{% endblock %}
 
 {% block body %}
 <div class="app-shell">
-
   <!-- Offline Banner -->
   <div id="offline-banner" class="offline-banner hidden">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
@@ -33,7 +34,6 @@
   </header>
 
   <main class="scan-main-pda">
-
     <!-- Scanner Ready Card -->
     <div class="pda-ready-card">
       <div class="pda-laser-icon">
@@ -44,7 +44,6 @@
       </div>
       <div class="pda-ready-text">Scanner Prêt</div>
       <div class="pda-ready-sub">Appuyez sur le bouton physique du PDA</div>
-
       <!-- Scan input (invisible but always focused) -->
       <input type="text" id="manual-input" class="pda-hidden-input" autofocus placeholder="" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
     </div>
@@ -81,6 +80,7 @@
         <div id="qty-existing-warn" class="alert-warning hidden" style="margin-top:10px;padding:10px 12px;font-size:13px;">
           <strong>Déjà scanné</strong> - Qté actuelle: <span id="qty-existing-value">0</span>
         </div>
+
         <!-- Dernier Bon de Commande Info -->
         <div id="qty-last-po" class="hidden" style="margin-top:8px;padding:8px 12px;background:#EFF6FF;border:1px solid #BFDBFE;border-radius:10px;font-size:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;color:#1E40AF;font-weight:600;margin-bottom:4px;">
@@ -99,19 +99,21 @@
           </div>
         </div>
       </div>
+
       <div class="qty-input-wrap">
         <button class="qty-btn" onclick="changeQty(-1)">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
             <path d="M5 12h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
           </svg>
         </button>
-                <input type="number" inputmode="numeric" pattern="[0-9]*" id="qty-input" class="qty-input" value="" min="0" step="1" placeholder="0">
+        <input type="number" inputmode="numeric" pattern="[0-9]*" id="qty-input" class="qty-input" value="" min="0" step="1" placeholder="0">
         <button class="qty-btn" onclick="changeQty(1)">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
             <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
           </svg>
         </button>
       </div>
+
       <div class="qty-actions">
         <button class="btn-secondary" onclick="cancelScan()">Annuler</button>
         <button id="confirm-add-btn" class="btn-primary" onclick="confirmAdd()">
@@ -123,23 +125,38 @@
       </div>
     </div>
 
-    <!-- Manual Search -->
-    <div class="pda-manual-wrap">
+    <!-- Manual Search with Live RAM Dropdown -->
+    <div class="pda-manual-wrap pos-rel" style="position:relative;">
       <div class="manual-input-row">
-        <input type="text" id="manual-search-input" class="form-input" placeholder="Recherche manuelle..." inputmode="numeric">
-        <button class="btn-icon" onclick="manualSearch()">
+        <div style="position:relative;flex:1;display:flex;align-items:center;">
+          <input type="text" id="manual-search-input" class="form-input" placeholder="Recherche (nom, code, code-barres)..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" style="padding-right:36px;">
+          <button type="button" id="btn-clear-search" class="search-clear-btn hidden" onclick="clearManualSearch()" style="position:absolute;right:8px;background:none;border:none;color:#94A3B8;cursor:pointer;padding:4px;display:flex;align-items:center;justify-content:center;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <button class="btn-icon" onclick="manualSearchSubmit()" title="Rechercher">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
             <circle cx="11" cy="11" r="8" stroke="#007AFF" stroke-width="2"/>
             <path d="M21 21l-4.35-4.35" stroke="#007AFF" stroke-width="2" stroke-linecap="round"/>
           </svg>
         </button>
       </div>
+
+      <!-- Autocomplete Dropdown List -->
+      <div id="search-results-box" class="search-results-dropdown hidden" style="position:absolute;top:100%;left:0;right:0;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,0.18);z-index:9999;max-height:280px;overflow-y:auto;margin-top:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 14px;background:#F8FAFC;border-bottom:1px solid #E2E8F0;font-size:12px;color:#64748B;font-weight:600;">
+          <span id="search-count">0 article(s) trouvé(s)</span>
+          <span style="font-size:11px;color:#94A3B8;">Toucher pour sélectionner</span>
+        </div>
+        <div id="search-results-list" class="search-results-list"></div>
+      </div>
     </div>
 
     <!-- Hidden elements for JS compatibility -->
     <canvas id="scanner-canvas" class="hidden"></canvas>
     <div id="debug-messages"></div>
-
   </main>
 
   <!-- Finish Button -->
@@ -182,7 +199,6 @@
       <span>Admin</span>
     </a>
   </nav>
-
 </div>
 {% endblock %}
 
